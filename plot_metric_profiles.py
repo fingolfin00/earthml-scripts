@@ -559,35 +559,17 @@ VARIABLE_COLORS = {
 # ==========================================================
 
 COMBINED_PLOT_FOLDER = "profile_comparison"
+
 COMPARISON_NAME = EXP_NAME
 
 COMPARISON_LABELS = None
-COMPARISON_COLORS = None
 
-COMPARISON_LABEL_USE_INDEX = True # use numerical index for experiment curves and experiment-axis tick labels
-
-COMPARISON_LABEL_FIELDS = {
-    "seed": "seed",
-    "extra_suffix_folder": "extra",
-    "target_mode": "",
-    "net_name": "net",
-    "climatology_encoding": "clim",
-    "climatology_error_encoding": "clim-err",
-    "temporal_evolution_encoding": "temp",
-    "extra_input_variables": "in-var",
-    "seasonal_encoding": "seasonal",
-    "spatial_encoding": "spatial",
-    "orography_encoding": "oro",
-    "normalization_input_mean": "im",
-    "normalization_input_std": "is",
-    "normalization_target_mean": "tm",
-    "normalization_target_std": "ts",
-    # "smaatunet_kwargs": "SmaAtUNet"
-}
-
-COMPARISON_LABEL_FIELDS_PER_LINE = 3
-
-# COMPARISON_NAME = "ablation_fixed_val_samples"
+# COMPARISON_LABELS = [
+#     "analysis",
+#     "anomaly (monthly clim)",
+#     "anomaly residual (monthly clim)",
+#     "residual",
+# ]
 
 # COMPARISON_LABELS = [
 #     "1000",
@@ -598,10 +580,9 @@ COMPARISON_LABEL_FIELDS_PER_LINE = 3
 #     "2000",
 #     "264",
 #     "500",
-#     "2474",  # base experiment
+#     # "2474", # base experiment
+#     "2316" # all leadtimes (weather)
 # ]
-
-# COMPARISON_NAME = "normalization_modes"
 
 # COMPARISON_LABELS = [
 #     r"Channel $\mu$ only",
@@ -612,21 +593,6 @@ COMPARISON_LABEL_FIELDS_PER_LINE = 3
 #     r"Sample $\mu/\sigma$ (input $\rightarrow$ target)",
 #     r"Sample $\mu/\sigma$ (target $\rightarrow$ target)",
 # ]
-
-# COMPARISON_NAME = "channel_mean_std_variability"
-
-# COMPARISON_LABELS = [
-#     r"Channel $\mu/\sigma$ 42 seed (1)",
-#     r"Channel $\mu/\sigma$ 42 seed (2)",
-#     r"Channel $\mu/\sigma$ 42 seed (3)",
-#     r"Channel $\mu/\sigma$ 20 seed",
-#     r"Channel $\mu/\sigma$ 40 seed",
-#     r"Channel $\mu/\sigma$ 41 seed",
-#     r"Channel $\mu/\sigma$ 43 seed",
-#     r"Channel $\mu/\sigma$ 44 seed",
-# ]
-
-# COMPARISON_NAME = "encoding"
 
 # COMPARISON_LABELS = [
 #     r"Sample $\mu/\sigma$ all encoding ConvNeXt",
@@ -648,22 +614,44 @@ COMPARISON_LABEL_FIELDS_PER_LINE = 3
 #     r"Residual sample $\mu/\sigma$, channel target no encoding ConvNeXt",
 # ]
 
-# COMPARISON_COLORS = {
-#     "fc": "tab:blue",
-#     "clim-fc": "tab:orange",
-#     COMPARISON_LABELS[0]: "darkviolet",
-#     COMPARISON_LABELS[1]: "forestgreen",
-#     COMPARISON_LABELS[2]: "deeppink",
-#     COMPARISON_LABELS[3]: "firebrick",
-#     COMPARISON_LABELS[4]: "dimgray",
-#     COMPARISON_LABELS[5]: "teal",
-#     COMPARISON_LABELS[6]: "darkgoldenrod",
-#     COMPARISON_LABELS[7]: "navy",
-#     COMPARISON_LABELS[8]: "orchid",
-#     COMPARISON_LABELS[9]: "lime",
-#     COMPARISON_LABELS[10]: "red",
-#     COMPARISON_LABELS[11]: "blue",
-# }
+# COMPARISON_LABELS = [
+#     r"Channel $\mu/\sigma$ 42 seed (1)",
+#     r"Channel $\mu/\sigma$ 42 seed (2)",
+#     r"Channel $\mu/\sigma$ 42 seed (3)",
+#     r"Channel $\mu/\sigma$ 20 seed",
+#     r"Channel $\mu/\sigma$ 40 seed",
+#     r"Channel $\mu/\sigma$ 41 seed",
+#     r"Channel $\mu/\sigma$ 43 seed",
+#     r"Channel $\mu/\sigma$ 44 seed",
+# ]
+
+COMPARISON_COLORS = None
+
+COMPARISON_LABEL_USE_INDEX = True # use numerical index for experiment curves and experiment-axis tick labels
+
+COMPARISON_LABEL_FIELDS = {
+    "seed": "seed",
+    "extra_suffix_folder": "extra",
+    "target_mode": "",
+    "net_name": "net",
+    "climatology_encoding": "clim",
+    "climatology_error_encoding": "clim-err",
+    "temporal_evolution_encoding": "temp",
+    "extra_input_variables": "in-var",
+    "seasonal_encoding": "seasonal",
+    "spatial_encoding": "spatial",
+    "orography_encoding": "oro",
+    "normalization_input_mean": "input mean",
+    "normalization_input_std": "input std",
+    "normalization_target_mean": "target mean",
+    "normalization_target_std": "target std",
+    "sample_target_mean": "sample target mean renorm source",
+    "sample_target_std": "sample target std renorm source",
+    # "smaatunet_kwargs": "SmaAtUNet"
+    "train_subsamples": "ts",
+}
+
+COMPARISON_LABEL_FIELDS_PER_LINE = 3
 
 # ==========================================================
 # Combined-experiment climatological profiles
@@ -724,6 +712,8 @@ COMBINED_EXPERIMENT_AXIS_CONNECT = True
 # None -> use comparison_name with underscores replaced by spaces
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Training samples"
 COMBINED_EXPERIMENT_AXIS_LABEL = None
+# COMBINED_EXPERIMENT_AXIS_LABEL = "Target modes"
+# COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
 COMBINED_EXPERIMENT_AXIS_TICK_ROTATION = 45
 
 # ==========================================================
