@@ -750,6 +750,8 @@ def main() -> None:
         legend_ncol=LEGEND_NCOL,
         legend_size=LEGEND_SIZE,
         tick_size=TICK_SIZE,
+        title_size=TITLE_SIZE,
+        title_strftime=TITLE_STRFTIME,
         dpi=DPI,
         figsize=FIGSIZE,
         legend_separate=PLOT_LEGEND_SEPARATE,
@@ -768,8 +770,6 @@ def main() -> None:
         neural_member_alpha=NEURAL_MEMBER_ALPHA,
         neural_member_linewidth=NEURAL_MEMBER_LINEWIDTH,
         # Common styling
-        title_strftime=TITLE_STRFTIME,
-        title_size=TITLE_SIZE,
         profile_band_bounds=PROFILE_BAND_BOUNDS,
         profile_band_alpha=PROFILE_BAND_ALPHA,
     )
