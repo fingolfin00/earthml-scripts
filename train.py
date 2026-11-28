@@ -3873,7 +3873,6 @@ def save_normalized_fields(
             "target": (target_dims, reshape(targets)),
             "prediction": (target_dims, reshape(predictions)),
             "baseline": (target_dims, reshape(baseline)),
-            "baseline_zero_correction": (target_dims, reshape(baseline_zero_correction)),
         },
         coords={
             time_dim: times,
@@ -3887,6 +3886,12 @@ def save_normalized_fields(
             "description": "Normalized NN input, target, prediction and original-forecast baseline",
         },
     )
+
+    if baseline_zero_correction is not None:
+        ds["baseline_zero_correction"] = (
+            target_dims,
+            reshape(baseline_zero_correction),
+        )
 
     if n_samples_per_init == 1:
         ds = ds.isel(sample_within_init=0, drop=True)
