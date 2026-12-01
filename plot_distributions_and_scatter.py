@@ -2,7 +2,6 @@ from pathlib import Path
 from contextlib import contextmanager
 from time import perf_counter
 from itertools import combinations
-from typing import Sequence
 import torch
 from typing import Literal, TypedDict
 
@@ -16,7 +15,6 @@ from scipy.stats import gaussian_kde, spearmanr
 
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
-from torch.utils.data import DataLoader
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 
@@ -25,12 +23,13 @@ from tqdm.auto import tqdm
 from earthml import (
     Settings,
     ClimPeriod,
-    MonthlyNormalize,
-    Normalize,
-    get_and_subset_datasets,
-    LeadtimeUnit,
-    XarrayDataset,
+    FieldName,
+    Fields,
     get_experiment_configs,
+    get_physical_fields,
+    get_normalized_dataset,
+    get_normalized_fields,
+    select_leadtimes,
 )
 
 from earthml.metrics import (
@@ -40,7 +39,6 @@ from earthml.metrics import (
     build_metric_improvements,
 )
 
-from train import convert_to_xarray, make_train_test_datasets_for_leadtime
 
 # ============================================================================
 # Configuration
@@ -66,6 +64,7 @@ OUTPUT_ROOT = Path(
     # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
 )
 INTERPOLATE_ANALYSIS = False # weather
+BUILD_ANALYSIS = True
 
 PLOT_DISTRIBUTIONS = False
 PLOT_DIAGNOSTIC_SCATTERS = True
@@ -128,21 +127,34 @@ LON_RANGE: tuple[float, float] | None = None
 
 NORMALIZED_DISTRIBUTION = True
 
+# Same normalized-field source policy as plot_maps.py.
+NORMALIZED_SOURCE: Literal["saved", "reconstructed", "auto"] = "auto"
+ALLOW_NORMALIZER_REFIT = True
+NEURAL_MEMBER: int | None = None
+
+# Select one actual NN input channel, target channel and sample per initialization.
+# None is allowed only if the corresponding dimension has size one.
+# Input defaults to channel 0, even when extra input channels are present.
+# The time-based scatter/performance joins require one map per initialization.
+INPUT_CHANNEL: int | None = 0
+TARGET_CHANNEL: int | None = None
+SAMPLE_WITHIN_INIT: int | None = None
+
 DISTRIBUTION_SPLIT_RANGE: list[Literal["train", "val", "test"]] = [
     "train",
     "val",
     "test",
 ]
 
-DISTRIBUTION_FIELD: Literal[
-    "input",
-    "target",
-    "corrected",
-    "fc_error",
-    "mlfc_error",
-    "ideal_correction",
-    "ml_correction",
-] = "target"
+DISTRIBUTION_FIELD: FieldName = (
+    # "input"
+    "target"
+    # "corrected"
+    # "fc_error"
+    # "mlfc_error"
+    # "ideal_correction"
+    # "ml_correction"
+)
 
 # ----------------------------------------------------------------------------
 # Distribution plotting
@@ -397,7 +409,7 @@ DIAGNOSTIC_METRICS = (
 DIAGNOSTIC_FIELDS = (
     # "target",
     "ideal_correction",
-    "ml_correction",
+    "correction",
 )
 
 SHAPE_METRICS = {"mean", "std", "skewness", "excess_kurtosis"}
@@ -426,9 +438,15 @@ SPECTRAL_METRICS = {
 
 # Labels
 FIELD_LABELS = {
-    "input": "FC", "target": "analysis", "corrected": "MLFC",
-    "fc_error": "FC error", "mlfc_error": "MLFC error",
-    "ideal_correction": "ideal correction", "ml_correction": "ML correction",
+    "input": "NN input" if NORMALIZED_DISTRIBUTION else "FC",
+    "baseline": "baseline",
+    "target": "NN target" if NORMALIZED_DISTRIBUTION else "analysis",
+    "corrected": "NN prediction" if NORMALIZED_DISTRIBUTION else "MLFC",
+    "input_error": "FC error", "corrected_error": "MLFC error",
+    "ideal_correction": "ideal correction", "correction": "ML correction",
+    "input_squared_error": "FC squared error",
+    "corrected_squared_error": "MLFC squared error",
+    "squared_error_improvement": "Squared error change (MLFC - FC)",
 }
 
 METRIC_LABELS = {
@@ -493,78 +511,6 @@ def timing(label: str):
 # Shared forecast diagnostic helpers
 # ============================================================================
 
-def make_normalizer(
-    s: Settings,
-    dataset: XarrayDataset,
-    dim: Literal["x", "y"],
-):
-    """
-    Reproduce input and target normalization used during training.
-    """
-    if s.normalization == "monthly":
-        norm_class = MonthlyNormalize
-    elif s.normalization == "full":
-        norm_class = Normalize
-    else:
-        raise ValueError(
-            f"Unsupported normalization={s.normalization!r}"
-        )
-
-    exclude_channels = None
-
-    if dim == "x":
-        n_excluded_channels = 0
-
-        if (
-            s.seasonal_encoding
-            and s.channel_representation != "init_period"
-        ):
-            n_excluded_channels += 4
-
-        if s.spatial_encoding:
-            n_excluded_channels += 4
-
-        exclude_channels = (
-            tuple(range(-n_excluded_channels, 0))
-            if n_excluded_channels > 0
-            else None
-        )
-
-    kwargs = {
-        "mean": (
-            s.normalization_input_mean
-            if dim == "x"
-            else s.normalization_target_mean
-        ),
-        "std": (
-            s.normalization_input_std
-            if dim == "x"
-            else s.normalization_target_std
-        ),
-        "exclude_channels": exclude_channels,
-    }
-
-    return norm_class(
-        **kwargs
-    ).fit(
-        dataset,
-        dim=dim,
-    )
-
-
-def dataset_kwargs_from_settings(s) -> dict:
-    return {
-        "target_realization_avg": s.target_realization_avg,
-        "channel_representation": s.channel_representation,
-        "init_period_dim": s.init_period_dim,
-        "output_realizations": s.output_realizations,
-        "torch_mask": s.torch_mask,
-        "fill_nan_value": s.fill_nan_value,
-        "sample_target_mean": s.sample_target_mean,
-        "sample_target_std": s.sample_target_std,
-    }
-
-
 def _longitude_bounds_for_coord(
     coord: np.ndarray,
     bounds: tuple[float, float],
@@ -622,10 +568,10 @@ def _coordinate_indices(
 
 
 def subset_diagnostic_dataset_region(
-    ds: xr.Dataset,
+    ds: xr.Dataset | xr.DataArray,
     lat_range: tuple[float, float] | None = None,
     lon_range: tuple[float, float] | None = None,
-) -> xr.Dataset:
+) -> xr.Dataset | xr.DataArray:
     if lat_range is None and lon_range is None:
         return ds
 
@@ -670,379 +616,84 @@ def diagnostic_region_label() -> str:
     return "_".join(parts).replace("-", "m").replace(".", "p")
 
 
-def get_leadtime_xarray_datasets(
-    s: Settings,
-    time_range: Literal["train", "val", "test"] | tuple[str, str],
-    leadtime: int,
-) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset | None]:
-    """
-    Get input, target and prediction datasets for requested time_range
-    """
-    if time_range == "train":
-        time_range = (s.train_start, s.train_end)
-    elif time_range == "val":
-        time_range = (s.val_start, s.val_end)
-    elif time_range == "test":
-        time_range = (s.test_start, s.test_end)
-    elif isinstance(time_range, tuple):
-        time_range = time_range
-    else:
-        raise ValueError(f"Time range {time_range} not supported")
-
-    leadtime_units = (
-        s.leadtime_unit
-        if isinstance(s.leadtime_unit, LeadtimeUnit)
-        else LeadtimeUnit(s.leadtime_unit)
-    )
-
-    lat_lon = (
-        list(s.region.values())
-        if s.region is not None
-        else [None, None]
-    )
-
-    # Take full domain, subset occurs later
-    fc, an, mlfc = get_and_subset_datasets(
-        s,
-        leadtime_units=leadtime_units,
-        lat_range=lat_lon[0],
-        lon_range=lat_lon[1],
-        time_range=time_range,
-        interpolate=INTERPOLATE_ANALYSIS,
-        mlfc_path=None,
-    )
-
-
-    leadtime_dim = fc.earthml.guessed_dims.leadtime
-    if leadtime_dim is None:
-        raise ValueError("Could not determine leadtime dimension.")
-
-    # Ensure all three datasets use only the requested lead
-    fc = fc.sel({
-        leadtime_dim: [leadtime]
-    })
-    an = an.sel({
-        leadtime_dim: [leadtime]
-    })
-    mlfc = mlfc.sel({
-        leadtime_dim: [leadtime]
-    }) if mlfc is not None else None
-
-    return fc, an, mlfc
-
-
-def get_transformed_xy(
-    dataset: XarrayDataset,
-    batch_size: int = 8,
-    num_workers: int = 4,
-) -> tuple[torch.Tensor, torch.Tensor]:
-
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=False,
-        persistent_workers=False,
-    )
-
-    xs = []
-    ys = []
-
-    for x, y, _, _ in tqdm(
-        loader,
-        desc="Transforming samples",
-        unit="batch",
-        total=len(loader),
-        dynamic_ncols=True,
-    ):
-        xs.append(x)
-        ys.append(y)
-
-    return (
-        torch.cat(xs, dim=0),
-        torch.cat(ys, dim=0),
-    )
-
-
-def _select_split_dataset(
-    *,
-    train_dataset: XarrayDataset,
-    val_dataset: XarrayDataset | None,
-    test_dataset: XarrayDataset,
-    time_range: Literal["train", "val", "test"],
-) -> XarrayDataset:
-    if time_range == "train":
-        return train_dataset
-
-    if time_range == "val":
-        if val_dataset is None:
-            raise ValueError(
-                "Validation dataset is not available."
-            )
-        return val_dataset
-
-    if time_range == "test":
-        return test_dataset
-
-    raise ValueError(
-        f"Unsupported time_range={time_range!r}"
-    )
-
-
-def _squeeze_single_leadtime(
+def _resolve_normalized_index(
     ds: xr.Dataset,
-) -> xr.Dataset:
-    leadtime_dim = ds.earthml.guessed_dims.leadtime
+    dim: str,
+    index: int | None,
+) -> int:
+    """
+    Resolve one positional sample/channel to its coordinate label.
+    None is allowed only for a singleton dimension, as in the original
+    distribution script. The shared field reader selects by coordinate label.
+    """
+    if dim not in ds.dims:
+        if dim != "sample_within_init" or index not in (None, 0):
+            raise ValueError(f"Missing {dim!r}; cannot select {index}")
+        return 0
 
-    if leadtime_dim is None:
-        return ds
-
-    if ds.sizes[leadtime_dim] != 1:
-        raise ValueError(
-            "Expected exactly one selected leadtime, "
-            f"got {ds.sizes[leadtime_dim]}"
-        )
-
-    return ds.squeeze(
-        leadtime_dim,
-        drop=True,
-    )
-
-
-def _normalized_target_tensor(
-    *,
-    reference_dataset: XarrayDataset,
-    target_ds: xr.Dataset,
-    normalize_input: Normalize | MonthlyNormalize,
-    normalize_target: Normalize | MonthlyNormalize,
-    s: Settings,
-) -> torch.Tensor:
-    target_dataset = XarrayDataset(
-        input_ds=reference_dataset.input_ds,
-        target_ds=target_ds,
-        **{
-            **dataset_kwargs_from_settings(s),
-            "sample_target_mean": reference_dataset.sample_target_mean,
-            "sample_target_std": reference_dataset.sample_target_std,
-        },
-    )
-
-    target_dataset.transform_x = normalize_input
-    target_dataset.transform_y = normalize_target
-
-    _, target_norm = get_transformed_xy(
-        target_dataset
-    )
-
-    return target_norm
-
-
-def get_normalized_datasets(
-    s: Settings,
-    *,
-    train_dataset: XarrayDataset,
-    val_dataset: XarrayDataset | None,
-    test_dataset: XarrayDataset,
-    normalize_input: Normalize | MonthlyNormalize,
-    normalize_target: Normalize | MonthlyNormalize,
-    fc: xr.Dataset,
-    mlfc: xr.Dataset,
-    time_range: Literal["train", "val", "test"],
-) -> tuple[
-    xr.Dataset,
-    xr.Dataset,
-    xr.Dataset,
-]:
-    # ------------------------------------------------------------
-    # Select split and reproduce inference-time normalization
-    # ------------------------------------------------------------
-
-    dataset = _select_split_dataset(
-        train_dataset=train_dataset,
-        val_dataset=val_dataset,
-        test_dataset=test_dataset,
-        time_range=time_range,
-    )
-
-    dataset.sample_target_mean = "input"
-    dataset.sample_target_std = "input"
-
-    dataset.transform_x = normalize_input
-    dataset.transform_y = normalize_target
-
-    input_norm, target_norm = get_transformed_xy(
-        dataset
-    )
-
-    # ------------------------------------------------------------
-    # Construct model prediction in network target space
-    # ------------------------------------------------------------
-
-    if s.target_mode == "analysis":
-        prediction_target_ds = (
-            mlfc[[s.var_fc]]
-            .rename({
-                s.var_fc: s.var_an,
-            })
-        )
-
-    elif s.target_mode == "residual":
-        fc_base = fc[s.var_fc]
-
-        realization_dim = (
-            fc_base.earthml.guessed_dims.realization
-        )
-
-        if (
-            realization_dim is not None
-            and realization_dim in fc_base.dims
-        ):
-            fc_base = fc_base.mean(
-                realization_dim,
-                skipna=True,
+    size = ds.sizes[dim]
+    if index is None:
+        if size != 1:
+            raise ValueError(
+                f"{dim} has {size} entries; select one explicitly in configuration"
             )
+        index = 0
 
-        prediction_target_ds = (
-            mlfc[s.var_fc] - fc_base
-        ).to_dataset(
-            name=s.var_an
-        )
+    if not 0 <= index < size:
+        raise ValueError(f"{dim} index {index} outside [0, {size - 1}]")
 
-    elif s.target_mode == "residual_realization":
-        prediction_target_ds = (
-            mlfc[s.var_fc] - fc[s.var_fc]
-        ).to_dataset(
-            name=s.var_an
-        )
+    return int(ds[dim].values[index])
 
-    else:
-        raise NotImplementedError(
-            "Normalized datasets are not implemented for "
-            f"target_mode={s.target_mode!r}"
-        )
 
-    prediction_target_ds = _squeeze_single_leadtime(
-        prediction_target_ds
+def select_normalized_fields(ds: xr.Dataset) -> Fields:
+    """Keep one input channel, target channel and sample per initialization."""
+    if "neural_member" in ds.dims:
+        raise ValueError("Select NEURAL_MEMBER explicitly when computing normalized diagnostics")
+
+    time_dim = ds.earthml.guessed_dims.time
+    if time_dim is None or not ds.get_index(time_dim).is_unique:
+        raise ValueError("Expected unique initialization timestamps")
+
+    return get_normalized_fields(
+        ds=ds,
+        sample_within_init=_resolve_normalized_index(
+            ds,
+            "sample_within_init",
+            SAMPLE_WITHIN_INIT,
+        ),
+        input_channel=_resolve_normalized_index(
+            ds,
+            "input_channel",
+            INPUT_CHANNEL,
+        ),
+        target_channel=_resolve_normalized_index(
+            ds,
+            "target_channel",
+            TARGET_CHANNEL,
+        ),
+        apply_masks=True,
     )
 
-    prediction_norm = _normalized_target_tensor(
-        reference_dataset=dataset,
-        target_ds=prediction_target_ds,
-        normalize_input=normalize_input,
-        normalize_target=normalize_target,
-        s=s,
-    )
 
-    # ------------------------------------------------------------
-    # Construct baseline in normalized space
-    # ------------------------------------------------------------
+def metric_datasets(
+    s: Settings,
+    fields: Fields,
+    leadtime: int,
+) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset]:
+    """Baseline, target and corrected fields in a common evaluation space."""
+    if fields.corrected is None:
+        raise ValueError("MLFC dataset is required")
 
-    if s.target_mode == "analysis":
-        baseline_norm = _normalized_target_tensor(
-            reference_dataset=dataset,
-            target_ds=_squeeze_single_leadtime(fc[[s.var_fc]]).rename(
-                {s.var_fc: s.var_an}
-            ),
-            normalize_input=normalize_input,
-            normalize_target=normalize_target,
-            s=s,
-        )
+    datasets = []
+    for da in (fields.reference_baseline, fields.target, fields.corrected):
+        ds = da.rename(s.var_fc).to_dataset()
 
-    # TODO needs fixing
-    elif s.target_mode in {
-        "residual",
-        "residual_realization",
-    }:
-        # "No correction" in residual target space
-        baseline_target_ds = xr.zeros_like(
-            prediction_target_ds
-        )
+        if "leadtime" not in ds.dims:
+            ds = ds.expand_dims(leadtime=[leadtime])
 
-        baseline_norm = _normalized_target_tensor(
-            reference_dataset=dataset,
-            target_ds=baseline_target_ds,
-            normalize_input=normalize_input,
-            normalize_target=normalize_target,
-            s=s,
-        )
+        datasets.append(ds)
 
-    else:
-        raise NotImplementedError(
-            "Normalized baseline is not implemented for "
-            f"target_mode={s.target_mode!r}"
-        )
-
-    # ------------------------------------------------------------
-    # Validate tensor shapes
-    # ------------------------------------------------------------
-
-    if prediction_norm.shape != target_norm.shape:
-        raise ValueError(
-            "Normalized prediction/target shape mismatch: "
-            f"{prediction_norm.shape} != {target_norm.shape}"
-        )
-
-    if baseline_norm.shape != target_norm.shape:
-        raise ValueError(
-            "Normalized baseline/target shape mismatch: "
-            f"{baseline_norm.shape} != {target_norm.shape}"
-        )
-
-    # ------------------------------------------------------------
-    # Convert tensors back to labelled xarray datasets
-    # ------------------------------------------------------------
-
-    baseline_norm_ds = convert_to_xarray(
-        baseline_norm,
-        dataset,
-        [s.var_fc],
-    )
-
-    target_norm_ds = convert_to_xarray(
-        target_norm,
-        dataset,
-        [s.var_an],
-    )
-
-    prediction_norm_ds = convert_to_xarray(
-        prediction_norm,
-        dataset,
-        [s.var_fc],
-    )
-
-    # ------------------------------------------------------------
-    # Restore selected leadtime dimension
-    # ------------------------------------------------------------
-
-    leadtime_dim = fc.earthml.guessed_dims.leadtime
-
-    if leadtime_dim is None:
-        raise ValueError(
-            "Could not determine leadtime dimension "
-            "from physical forecast."
-        )
-
-    if fc.sizes[leadtime_dim] != 1:
-        raise ValueError(
-            "Expected exactly one selected leadtime, "
-            f"got {fc.sizes[leadtime_dim]}"
-        )
-
-    leadtime_coord = fc[leadtime_dim].values
-
-    def restore_leadtime(
-        ds: xr.Dataset,
-    ) -> xr.Dataset:
-        return ds.expand_dims({
-            leadtime_dim: leadtime_coord,
-        })
-
-    return (
-        restore_leadtime(baseline_norm_ds),
-        restore_leadtime(target_norm_ds),
-        restore_leadtime(prediction_norm_ds),
-    )
+    return tuple(datasets)
 
 
 def get_required_fields() -> set[str]:
@@ -1072,28 +723,15 @@ def get_required_fields() -> set[str]:
     return required
 
 
-def build_fields(
-    baseline: xr.DataArray,
-    target: xr.DataArray,
-    corrected: xr.DataArray,
-) -> dict[str, xr.DataArray]:
-    required = get_required_fields()
-
-    fields = {
-        "input": lambda: baseline,
-        "target": lambda: target,
-        "corrected": lambda: corrected,
-        "fc_error": lambda: baseline - target,
-        "mlfc_error": lambda: corrected - target,
-        "ideal_correction": lambda: target - baseline,
-        "ml_correction": lambda: corrected - baseline,
-    }
-
-    return {
-        name: make_field()
-        for name, make_field in fields.items()
-        if name in required
-    }
+def build_fields(fields: Fields) -> dict[str, xr.DataArray]:
+    """Calculate only requested fields, using the shared field definitions."""
+    result = {}
+    for name in sorted(get_required_fields()):
+        da = fields.get(name)
+        if da is None:
+            raise ValueError(f"Requested field {name!r} is unavailable")
+        result[name] = da
+    return result
 
 
 def get_metric_improvement_timeseries(
@@ -1377,145 +1015,88 @@ def get_leadtime_stats(
         f"{s.leadtime_unit}, "
         f"splits={DISTRIBUTION_SPLIT_RANGE}"
     )
+
     print(
         "Selected spatial region: "
         f"lat={LAT_RANGE}, lon={LON_RANGE}"
     )
 
-    # ------------------------------------------------------------
-    # Generate datasets
-    # ------------------------------------------------------------
-
-    with timing(f"{s.var_fc}/{leadtime} dataset construction"):
-        datasets = make_train_test_datasets_for_leadtime(
-            forecast_ds_path=(
-                s.input_dir
-                / f"{s.model_fc}_{s.var_fc}.zarr"
-            ),
-            analysis_ds_path=(
-                s.input_dir
-                / f"{s.model_an}_{s.var_an}.zarr"
-            ),
-            leadtime=leadtime,
-            leadtime_unit=LeadtimeUnit(s.leadtime_unit),
-            train_start=s.train_start,
-            train_end=s.train_end,
-            val_start=s.val_start,
-            val_end=s.val_end,
-            test_start=s.test_start,
-            test_end=s.test_end,
-            target_mode=s.target_mode,
-            clim_period=s.clim_period,
-            forecast_vars=[s.var_fc],
-            analysis_vars=[s.var_an],
-            region=s.region,
-            dataset_kwargs=dataset_kwargs_from_settings(s),
-            seasonal_encoding=(
-                s.seasonal_encoding
-                and s.channel_representation != "init_period"
-            ),
-            ensemble_encoding=s.ensemble_encoding,
-            spatial_encoding=s.spatial_encoding,
-            interpolate_analysis=INTERPOLATE_ANALYSIS,
-            materialize=False,
-        )
-
-    train_dataset = datasets["train"]
-    val_dataset = datasets["val"]
-    test_dataset = datasets["test"]
-
-    if not isinstance(train_dataset, XarrayDataset):
-        raise NotImplementedError(
-            "Train dataset must be an XarrayDataset"
-        )
-
-    if (
-        val_dataset is not None
-        and not isinstance(val_dataset, XarrayDataset)
-    ):
-        raise NotImplementedError(
-            "Validation dataset must be an XarrayDataset or None"
-        )
-
-    if not isinstance(test_dataset, XarrayDataset):
-        raise NotImplementedError(
-            "Test dataset must be an XarrayDataset"
-        )
-
-    normalize_input = None
-    normalize_target = None
-
-    space = (
-        "normalized"
-        if NORMALIZED_DISTRIBUTION
-        else "physical"
-    )
-
-    if NORMALIZED_DISTRIBUTION:
-        with timing(f"{s.var_fc}/{leadtime} fit input normalizer"):
-            normalize_input = make_normalizer(
-                s,
-                train_dataset,
-                dim="x",
-            )
-
-        with timing(f"{s.var_fc}/{leadtime} fit target normalizer"):
-            normalize_target = make_normalizer(
-                s,
-                train_dataset,
-                dim="y",
-            )
+    space = "normalized" if NORMALIZED_DISTRIBUTION else "physical"
 
     frames = []
     diagnostic_frames = []
     spectral_frames = []
     for split in DISTRIBUTION_SPLIT_RANGE:
         print(f"[STAGE] {s.var_fc}/{leadtime}: split={split}", flush=True)
-        if split == "val" and val_dataset is None:
-            raise ValueError(f"Split {split} not available for split strategy {s.split_strategy}")
 
-        with timing(f"{s.var_fc}/{leadtime}/{split} physical data loading"):
-            fc, an, mlfc = get_leadtime_xarray_datasets(
-                s=s,
-                time_range=split,
-                leadtime=leadtime,
-            )
-
-        if mlfc is None:
-            raise ValueError("MLFC dataset is required to calculate metrics improvement")
-
-        if NORMALIZED_DISTRIBUTION:
-            assert normalize_input is not None
-            assert normalize_target is not None
-
-            with timing(f"{s.var_fc}/{leadtime}/{split} normalized data"):
-                distro_fc, distro_an, distro_mlfc = get_normalized_datasets(
-                    s=s,
-                    train_dataset=train_dataset,
-                    val_dataset=val_dataset,
-                    test_dataset=test_dataset,
-                    normalize_input=normalize_input,
-                    normalize_target=normalize_target,
-                    fc=fc,
-                    mlfc=mlfc,
-                    time_range=split,
-                )
-        else:
-            distro_fc = fc
-            distro_an = an
-            distro_mlfc = mlfc
-
-
-        # Subset
-        distro_fc = subset_diagnostic_dataset_region(distro_fc, LAT_RANGE, LON_RANGE)
-        distro_an = subset_diagnostic_dataset_region(distro_an, LAT_RANGE, LON_RANGE)
-        distro_mlfc = subset_diagnostic_dataset_region(distro_mlfc, LAT_RANGE, LON_RANGE)
-
-        fields = build_fields(
-            baseline=distro_fc[s.var_fc],
-            target=distro_an[s.var_an],
-            corrected=distro_mlfc[s.var_fc],
+        need_performance = (
+            (COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS)
+            and split == PERFORMANCE_SPLIT
         )
+
+        normalized = None
+        physical = None
+        ds = None
+
+        if NORMALIZED_DISTRIBUTION or (need_performance and PERFORMANCE_METRICS_NORMALIZED):
+            with timing(f"{s.var_fc}/{leadtime}/{split} {NORMALIZED_SOURCE} normalized data"):
+                ds = get_normalized_dataset(
+                    s=s,
+                    split=split,
+                    leadtime=leadtime,
+                    neural_member=NEURAL_MEMBER,
+                    source=NORMALIZED_SOURCE,
+                    interpolate_analysis=INTERPOLATE_ANALYSIS,
+                    allow_refit=ALLOW_NORMALIZER_REFIT,
+                )
+
+                subset = subset_diagnostic_dataset_region(
+                    ds,
+                    LAT_RANGE,
+                    LON_RANGE,
+                )
+
+                normalized = select_normalized_fields(subset)
+                normalized.baseline, normalized.target, normalized.corrected = xr.align(
+                    normalized.reference_baseline,
+                    normalized.target,
+                    normalized.corrected,
+                    join="exact",
+                )
+
+        if not NORMALIZED_DISTRIBUTION or (need_performance and not PERFORMANCE_METRICS_NORMALIZED):
+            with timing(f"{s.var_fc}/{leadtime}/{split} physical data loading"):
+                physical = get_physical_fields(
+                    s=s,
+                    time_range=split,
+                    wanted_leadtimes=[leadtime],
+                    interpolate=INTERPOLATE_ANALYSIS,
+                    build_analysis=BUILD_ANALYSIS,
+                )
+
+                if physical.corrected is None:
+                    raise ValueError("MLFC dataset is required")
+
+                # If comparing one normalized neural member against physical performance, evaluate that same member rather than its ensemble
+                if NEURAL_MEMBER is not None:
+                    if "neural_member" in physical.corrected.dims:
+                        physical.corrected = physical.corrected.sel(
+                            neural_member=NEURAL_MEMBER,
+                            drop=True,
+                        )
+                    elif s.neural_ensemble:
+                        raise ValueError("Physical predictions have no neural_member dimension")
+
+                physical = Fields(
+                    input=subset_diagnostic_dataset_region(physical.input, LAT_RANGE, LON_RANGE),
+                    target=subset_diagnostic_dataset_region(physical.target, LAT_RANGE, LON_RANGE),
+                    corrected=subset_diagnostic_dataset_region(physical.corrected, LAT_RANGE, LON_RANGE),
+                )
+
+        fields = build_fields(normalized if NORMALIZED_DISTRIBUTION else physical)
+        if not fields:
+            raise ValueError("No diagnostic or distribution fields selected")
+        template = next(iter(fields.values())).to_dataset(name="diagnostic_field")
 
         # ------------------------------------------------------------
         # Field and reference (target) statistics
@@ -1532,6 +1113,7 @@ def get_leadtime_stats(
         # ------------------------------------------------------------
         # Metric performance (shared between plot families)
         # ------------------------------------------------------------
+
         metric_df = None
         if (COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS) and split == PERFORMANCE_SPLIT:
             print(
@@ -1541,11 +1123,17 @@ def get_leadtime_stats(
             )
 
             with timing(f"{s.var_fc}/{leadtime}/{split} performance metrics"):
+                metric_fc, metric_an, metric_mlfc = (
+                    metric_datasets(
+                        s, normalized if PERFORMANCE_METRICS_NORMALIZED else physical,
+                        leadtime,
+                    )
+                )
                 metric_df = get_metric_improvement_timeseries(
                     s=s,
-                    baseline=fc,
-                    target=an,
-                    corrected=mlfc,
+                    baseline=metric_fc,
+                    target=metric_an,
+                    corrected=metric_mlfc,
                     leadtime=leadtime,
                     metric=PERFORMANCE_METRIC,
                     improvement_unit=PERFORMANCE_IMPROVEMENT_UNIT,
@@ -1557,18 +1145,24 @@ def get_leadtime_stats(
                 metric_df,
             )
 
+        if normalized is not None:
+            stats["normalized_source"] = ds.attrs.get(
+                "normalized_source", "saved" if NORMALIZED_SOURCE != "reconstructed" else "reconstructed"
+            )
+            stats["neural_member"] = NEURAL_MEMBER
+
         frames.append(stats)
 
         if PLOT_DIAGNOSTIC_SCATTERS and split in SCATTER_SPLITS:
-            # The existing field-statistics frame owns mean/std/skewness/kurtosis.
-            # Only compute the supplementary pairwise/laplacian diagnostics here.
+            # The existing field-statistics frame owns mean/std/skewness/kurtosis
+            # Only compute the supplementary pairwise/laplacian diagnostics here
             if any(m in PAIRWISE_METRICS or m in {"rms_laplacian", "mean_abs_laplacian"}
                    for m in DIAGNOSTIC_METRICS):
                 extra_df = get_diagnostic_timeseries(
-                    fc=distro_fc, an=distro_an, mlfc=distro_mlfc, s=s,
+                    fields=fields, template=template,
                 )
             else:
-                extra_df = pd.DataFrame({"time": pd.to_datetime(distro_fc[distro_fc.earthml.guessed_dims.time].values)})
+                extra_df = pd.DataFrame({"time": pd.to_datetime(template[template.earthml.guessed_dims.time].values)})
 
             if metric_df is not None:
                 extra_df = extra_df.merge(
@@ -1580,20 +1174,28 @@ def get_leadtime_stats(
             if any(m in SPECTRAL_METRICS for m in DIAGNOSTIC_METRICS) or PLOT_SPECTRAL_WAVENUMBER_CORRELATION:
                 with timing(f"{s.var_fc}/{leadtime}/{split} spectral metrics"):
                     scalar_spectral, radial_spectral = get_spectral_metrics(
-                        s=s, baseline=distro_fc, target=distro_an,
-                        corrected=distro_mlfc, leadtime=leadtime,
+                        fields=fields,
+                        template=template,
+                        leadtime=leadtime,
                     )
+
                 if not scalar_spectral.empty:
                     extra_df = extra_df.merge(scalar_spectral, on="time", how="left", validate="one_to_one")
+
                 if not radial_spectral.empty:
                     if metric_df is not None:
                         radial_spectral = radial_spectral.merge(
                             metric_df[["time", "metric_improvement"]],
                             on="time", how="left", validate="many_to_one",
                         )
+
                     radial_spectral["split"] = split
                     spectral_frames.append(radial_spectral)
+
             diagnostic_frames.append(extra_df)
+
+        if ds is not None:
+            ds.close()
 
     stats = pd.concat(frames, ignore_index=True)
 
@@ -1622,30 +1224,46 @@ def get_leadtime_stats(
 # Main
 # ============================================================================
 
-def merge_scatter_statistics(stats: pd.DataFrame, diagnostics: pd.DataFrame) -> pd.DataFrame:
+def merge_scatter_statistics(
+    stats: pd.DataFrame,
+    diagnostics: pd.DataFrame,
+) -> pd.DataFrame:
     """Reuse calculated per-map moments and training scores; never recalculate fields."""
     if diagnostics.empty:
         return diagnostics
-    requested = [metric for metric in DIAGNOSTIC_METRICS
-                 if metric in SHAPE_METRICS or metric in ZSCORE_METRICS]
+
+    requested = [
+        metric for metric in DIAGNOSTIC_METRICS
+        if metric in SHAPE_METRICS or metric in ZSCORE_METRICS
+    ]
+
     if not requested:
         return diagnostics
+
     rows = stats.loc[
         stats["field"].isin(DIAGNOSTIC_FIELDS)
         & stats["split"].isin(SCATTER_SPLITS)
     ]
+
     metric_columns = {
         m: (m if m in ZSCORE_METRICS else f"{m}_values")
         for m in requested
     }
+
     wide = rows[["split", "time", "field", *metric_columns.values()]].copy()
     wide = wide.pivot(index=["split", "time"], columns="field", values=list(metric_columns.values()))
-    wide.columns = [f"{field}_{next(k for k,v in metric_columns.items() if v == column)}"
-                    for column, field in wide.columns]
+    wide.columns = [
+        f"{field}_{next(k for k,v in metric_columns.items() if v == column)}"
+        for column, field in wide.columns
+    ]
     wide = wide.reset_index()
+
     return diagnostics.merge(wide, on=["split", "time"], how="left", validate="one_to_one")
 
 def main() -> None:
+    if NORMALIZED_SOURCE not in {"saved", "reconstructed", "auto"}:
+        raise ValueError(f"Unsupported NORMALIZED_SOURCE={NORMALIZED_SOURCE!r}")
+
     if not DISTRIBUTION_SPLIT_RANGE or len(set(DISTRIBUTION_SPLIT_RANGE)) != len(DISTRIBUTION_SPLIT_RANGE):
         raise ValueError("DISTRIBUTION_SPLIT_RANGE must contain unique selected splits")
 
@@ -1678,38 +1296,39 @@ def main() -> None:
 
     if PLOT_DIAGNOSTIC_SCATTERS and not set(SCATTER_SPLITS).issubset(DISTRIBUTION_SPLIT_RANGE):
         raise ValueError("SCATTER_SPLITS must be a subset of DISTRIBUTION_SPLIT_RANGE")
+
     if (PLOT_DIAGNOSTIC_SCATTERS and any(m in ZSCORE_METRICS for m in DIAGNOSTIC_METRICS)
             and "train" not in DISTRIBUTION_SPLIT_RANGE):
         raise ValueError("Training split required for training-relative diagnostic z-scores")
 
     settings = get_experiment_configs(
         EXPERIMENTS_ROOT,
+        var_fc=set(VARIABLES),
+        region_name=set(REGIONS),
         **FILTERS,
     )
 
-    # Skip unfinished experiments
-    split_paths = {
-        "train": "output_mlfc_train",
-        "val": "output_mlfc_val",
-        "test": "output_mlfc_test",
-    }
-
+    # Only require stores actually used by each split
+    split_paths = {"train": "output_mlfc_train", "val": "output_mlfc_val", "test": "output_mlfc_test"}
     available_settings = []
-
     for s in settings:
-        missing = [
-            split
-            for split in DISTRIBUTION_SPLIT_RANGE
-            if not getattr(s, split_paths[split]).exists()
-        ]
+        missing = []
+        for split in DISTRIBUTION_SPLIT_RANGE:
+            need_performance = (COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS) and split == PERFORMANCE_SPLIT
+
+            if NORMALIZED_DISTRIBUTION or (need_performance and PERFORMANCE_METRICS_NORMALIZED):
+                path = s.output_dir / f"{split}_normalized.zarr"
+                if NORMALIZED_SOURCE == "saved" and not path.exists():
+                    missing.append(str(path))
+
+            if not NORMALIZED_DISTRIBUTION or (need_performance and not PERFORMANCE_METRICS_NORMALIZED):
+                path = getattr(s, split_paths[split])
+                if not path.exists():
+                    missing.append(str(path))
 
         if missing:
-            print(
-                f"Skipping unfinished experiment: {s.output_name} "
-                f"(missing MLFC: {', '.join(missing)})"
-            )
+            print(f"Skipping unfinished experiment: {s.output_name}; missing: {missing}")
             continue
-
         available_settings.append(s)
 
     settings = available_settings
@@ -1721,7 +1340,7 @@ def main() -> None:
     print(f"Found {len(settings)} matching experiment(s)")
 
     distribution_space = (
-        "normalized"
+        f"normalized_{NORMALIZED_SOURCE}"
         if NORMALIZED_DISTRIBUTION
         else "physical"
     )
@@ -1730,6 +1349,7 @@ def main() -> None:
         experiment_output = (
             OUTPUT_ROOT
             / s.output_name
+            / "plots"
             / "distribution"
             / distribution_space
             / DISTRIBUTION_FIELD
@@ -1737,19 +1357,32 @@ def main() -> None:
             / diagnostic_region_label()
         )
 
+        if NORMALIZED_DISTRIBUTION or PERFORMANCE_METRICS_NORMALIZED:
+            experiment_output = experiment_output / (
+                f"input_{INPUT_CHANNEL if INPUT_CHANNEL is not None else 0}"
+                f"_target_{TARGET_CHANNEL if TARGET_CHANNEL is not None else 0}"
+                f"_sample_{SAMPLE_WITHIN_INIT if SAMPLE_WITHIN_INIT is not None else 0}"
+            )
+
+        # Prevent different evaluation spaces or neural members overwriting results
+        if COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS:
+            performance_space = (
+                f"normalized_{NORMALIZED_SOURCE}"
+                if PERFORMANCE_METRICS_NORMALIZED else "physical"
+            )
+            experiment_output = experiment_output / f"performance_{performance_space}"
+
+        if NEURAL_MEMBER is not None and (
+            NORMALIZED_DISTRIBUTION or PERFORMANCE_METRICS_NORMALIZED
+        ):
+            experiment_output = experiment_output / f"neural_member_{NEURAL_MEMBER}"
+
         experiment_output.mkdir(
             parents=True,
             exist_ok=True,
         )
 
-        leadtimes = (
-            [
-                int(x)
-                for x in s.leadtimes
-            ]
-            if LEADTIMES is None
-            else LEADTIMES
-        )
+        leadtimes = select_leadtimes(s, wanted_leadtimes=LEADTIMES)
 
         all_stats = []
 
@@ -2019,6 +1652,9 @@ def collect_field_stats(
         frame = common_frame.copy()
 
         frame["field"] = field_name
+        if space == "normalized":
+            frame["source_channel"] = (INPUT_CHANNEL or 0) if field_name == "input" else (TARGET_CHANNEL or 0)
+            frame["sample_within_init"] = SAMPLE_WITHIN_INIT or 0
 
         # Per-sample statistics (to_numpy may trigger lazy computation)
         with timing(f"{split}/{field_name} materialize per-sample stats"):
@@ -5000,30 +4636,14 @@ def calculate_pairwise_diagnostic(
 
 
 def get_diagnostic_timeseries(
-    *,
-    fc: xr.Dataset,
-    an: xr.Dataset,
-    mlfc: xr.Dataset,
-    s: Settings,
+    *, fields: dict[str, xr.DataArray], template: xr.Dataset,
 ) -> pd.DataFrame:
-    fc_da = fc[s.var_fc]
-    an_da = an[s.var_an]
-    mlfc_da = mlfc[s.var_fc]
-
-    spatial_dims, time_dim = diagnostic_spatial_dims(
-        da=fc_da,
-        template_ds=fc,
-    )
-
-    fields = build_fields(
-        fc_da,
-        an_da,
-        mlfc_da,
-    )
+    ref = next(iter(fields.values()))
+    spatial_dims, time_dim = diagnostic_spatial_dims(ref, template)
 
     result = pd.DataFrame({
         "time": pd.to_datetime(
-            fc_da[time_dim].values
+            ref[time_dim].values
         ),
     })
 
@@ -5031,7 +4651,7 @@ def get_diagnostic_timeseries(
         name: str,
         values: xr.DataArray,
     ) -> None:
-        values = values.squeeze(drop=True)
+        values = values.squeeze(dim=[d for d in values.dims if d != time_dim and values.sizes[d] == 1], drop=True)
 
         extra_dims = [
             dim
@@ -5098,17 +4718,12 @@ def get_diagnostic_timeseries(
 # ============================================================================
 
 def get_spectral_metrics(
-    s: Settings,
-    baseline: xr.Dataset,
-    target: xr.Dataset,
-    corrected: xr.Dataset,
+    *,
+    fields: dict[str, xr.DataArray],
+    template: xr.Dataset,
     leadtime: int,
 ):
-    diagnostic_fields = build_fields(
-        baseline[s.var_fc],
-        target[s.var_an],
-        corrected[s.var_fc],
-    )
+    diagnostic_fields = fields
 
     need_spectral_diagnostics = any(
         metric in SPECTRAL_METRICS
@@ -5142,7 +4757,7 @@ def get_spectral_metrics(
             scalar_df, radial_df = collect_spectral_diagnostics(
                 da=field,
                 field_name=field_name,
-                template_ds=baseline,
+                template_ds=template,
                 leadtime=leadtime,
                 n_bins=SPECTRAL_N_BINS,
                 high_frequency_threshold=HIGH_FREQ_THRESHOLD,
