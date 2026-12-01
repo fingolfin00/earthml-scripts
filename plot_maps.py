@@ -1,6 +1,5 @@
 from pathlib import Path
-from typing import Literal, Sequence, TypedDict
-from dataclasses import dataclass
+from typing import Literal, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -9,18 +8,17 @@ import xarray as xr
 import earthml
 from earthml import (
     Settings,
-    Leadtime,
-    LeadtimeUnit,
     ClimPeriod,
+    FieldName,
+    AggFieldName,
+    TimeRangeSplit,
+    Fields,
     get_experiment_configs,
-    get_and_subset_datasets,
-    open_zarr,
-)
-
-from earthml.metrics import (
-    calculate_save_and_subset_climatologies,
-    stack_hour_clim,
-    groupby_period,
+    get_physical_fields,
+    get_physical_anomaly_fields,
+    get_normalized_dataset,
+    get_normalized_fields,
+    select_leadtimes,
 )
 
 from earthml.plots import (
@@ -37,41 +35,11 @@ from locations import CITY_LOCATIONS, SEA_LOCATIONS
 # Definitions
 # ============================================================================
 
-FieldName = Literal[
-    # Original fields
-    "input",                        # actual model input (normalized: ALL x channels)
-    "baseline",                     # baseline expressed in target space
-    "target",                       # actual model target (normalized: y)
-    "corrected",                    # normalized NN prediction or physical corrected forecast
-    # Derived fields
-    "input_error",                  # baseline - an
-    "corrected_error",              # mlfc - an
-    "ideal_correction",             # an - baseline
-    "correction",                   # mlfc - baseline = (mlfc - an) - (baseline - an)
-    "input_squared_error",          # (baseline - an)^2
-    "corrected_squared_error",      # (mlfc - an)^2
-    "squared_error_improvement",    # (mlfc - an)^2 - (baseline - an)^2  (negative sign mean improvement)
-]
-
-AggFieldName = Literal[
-    "mean_absolute_correction",
-    "mean_absolute_positive_correction",
-    "mean_absolute_negative_correction",
-]
-
 class ColorScale(TypedDict):
     vmin: float | None
     vmax: float | None
     quantile: float
     centered: bool
-
-TimeRangeSplit = Literal[
-    "train",
-    "val",
-    "test",
-    "train_val",
-    "full",
-]
 
 # ============================================================================
 # Configuration
@@ -106,7 +74,18 @@ REGENERATE_PLOTS = True
 BUILD_ANALYSIS = True
 # INTERPOLATE = True # seasonal
 INTERPOLATE = False # weather
+
 NORMALIZED = True
+
+NORMALIZED_SOURCE: Literal[
+    "saved",
+    "reconstructed",
+    "auto",
+] = "reconstructed"
+
+ALLOW_NORMALIZER_REFIT = True
+
+NEURAL_MEMBER: int | None = None
 
 PLOT_FIELDS: tuple[FieldName, ...] = (
     # Full fields
@@ -291,168 +270,6 @@ PLOT_SCALES: dict[str, dict[FieldName | AggFieldName, ColorScale]] = {
 PLOT_TITLE_STRFTIME = "%d.%m.%Y %H:%M"
 
 # ============================================================================
-# Classes
-# ============================================================================
-
-@dataclass
-class Fields:
-    input: xr.DataArray
-    target: xr.DataArray
-    corrected: xr.DataArray | None = None
-    baseline: xr.DataArray | None = None  # None means baseline == input (physical fields)
-
-    # -------------------------------------------------------------
-    # Derived fields
-    # -------------------------------------------------------------
-
-    @property
-    def reference_baseline(self) -> xr.DataArray:
-        return self.baseline if self.baseline is not None else self.input
-
-    @property
-    def input_error(self) -> xr.DataArray:
-        return self.reference_baseline - self.target
-
-    @property
-    def corrected_error(self) -> xr.DataArray | None:
-        if self.corrected is None:
-            return None
-        return self.corrected - self.target
-
-    @property
-    def ideal_correction(self) -> xr.DataArray:
-        return self.target - self.reference_baseline
-
-    @property
-    def correction(self) -> xr.DataArray | None:
-        if self.corrected is None:
-            return None
-        return self.corrected - self.reference_baseline
-
-    @property
-    def input_squared_error(self) -> xr.DataArray:
-        return self.input_error ** 2
-
-    @property
-    def corrected_squared_error(self) -> xr.DataArray | None:
-        error = self.corrected_error
-        return None if error is None else error**2
-
-    @property
-    def squared_error_improvement(self) -> xr.DataArray | None:
-        if self.corrected_squared_error is None:
-            return None
-        return self.corrected_squared_error - self.input_squared_error
-
-    # -------------------------------------------------------------
-    # Aggregation
-    # -------------------------------------------------------------
-
-    @staticmethod
-    def mean_absolute_correction(
-        samples: Sequence["Fields"],
-        sign: Literal["all", "positive", "negative"] = "all",
-    ) -> xr.DataArray | None:
-        corrections = [
-            correction
-            for fields in samples
-            if (correction := fields.correction) is not None
-        ]
-
-        if not corrections:
-            return None
-
-        stacked = xr.concat(
-            corrections,
-            dim="sample",
-            join="exact",
-        )
-
-        if sign == "positive":
-            # stacked = stacked.where(stacked > 0) # generated NaN if no positve correction
-            stacked = stacked.clip(min=0) # correction of opposite sign is zero
-        elif sign == "negative":
-            # stacked = stacked.where(stacked < 0)
-            stacked = stacked.clip(max=0)
-        elif sign != "all":
-            raise ValueError(f"Unsupported sign={sign!r}")
-
-        return np.abs(stacked).mean(
-            "sample",
-            skipna=True,
-        )
-
-    @staticmethod
-    def mean_absolute_positive_correction(
-        samples: Sequence["Fields"],
-    ) -> xr.DataArray | None:
-        return Fields.mean_absolute_correction(
-            samples,
-            sign="positive",
-        )
-
-    @staticmethod
-    def mean_absolute_negative_correction(
-        samples: Sequence["Fields"],
-    ) -> xr.DataArray | None:
-        return Fields.mean_absolute_correction(
-            samples,
-            sign="negative",
-        )
-
-    # -------------------------------------------------------------
-    # Methods
-    # -------------------------------------------------------------
-
-    def get(self, name: FieldName) -> xr.DataArray | None:
-        return getattr(self, name)
-
-    def sel(self, **indexers) -> "Fields":
-        return Fields(
-            input=self.input.sel(**indexers),
-            target=self.target.sel(**indexers),
-            corrected=(
-                self.corrected.sel(**indexers)
-                if self.corrected is not None
-                else None
-            ),
-            baseline=(
-                self.baseline.sel(**indexers)
-                if self.baseline is not None else None
-            ),
-        )
-
-    def isel(self, **indexers) -> "Fields":
-        return Fields(
-            input=self.input.isel(indexers),
-            target=self.target.isel(indexers),
-            corrected=(
-                self.corrected.isel(indexers)
-                if self.corrected is not None
-                else None
-            ),
-            baseline=(
-                self.baseline.isel(indexers)
-                if self.baseline is not None else None
-            ),
-        )
-
-    def squeeze(self) -> "Fields":
-        return Fields(
-            input=self.input.squeeze(drop=True),
-            target=self.target.squeeze(drop=True),
-            corrected=(
-                self.corrected.squeeze(drop=True)
-                if self.corrected is not None
-                else None
-            ),
-            baseline=(
-                self.baseline.squeeze(drop=True)
-                if self.baseline is not None else None
-            ),
-        )
-
-# ============================================================================
 # Main
 # ============================================================================
 
@@ -524,41 +341,6 @@ def main() -> None:
 # Load dataset helpers
 # ======================================================
 
-def _select_range(
-    s: Settings,
-    time_range: tuple[str, str] | TimeRangeSplit,
-) -> tuple[str, str]:
-    if time_range == "train":
-        return (s.train_start, s.train_end)
-    elif time_range == "val":
-        return (s.val_start, s.val_end)
-    elif time_range == "test":
-        return (s.test_start, s.test_end)
-    elif time_range == "train_val":
-        return (s.train_start, s.val_end)
-    elif time_range == "full":
-        return (s.train_start, s.test_end)
-    elif isinstance(time_range, tuple):
-        return time_range
-    else:
-        raise ValueError(f"Invalid time_range={time_range}")
-
-
-def _get_valid_spatial_range(
-    s: Settings,
-) -> tuple[str | None, str | None]:
-    whole_region_lat_lon = (
-        list(s.region.values())
-        if s.region is not None
-        else [None, None]
-    )
-
-    valid_lat_range = whole_region_lat_lon[0]
-    valid_lon_range = whole_region_lat_lon[1]
-
-    return valid_lat_range, valid_lon_range
-
-
 def _convert_kelvin_to_celsius(
     da: xr.DataArray,
     *,
@@ -575,41 +357,6 @@ def _convert_kelvin_to_celsius(
     return da
 
 
-def _leadtime_selection(
-    s: Settings,
-    ds: xr.Dataset,
-    wanted_leadtimes: Sequence | None = None,
-) -> Sequence[Leadtime]:
-    leadtime_dim = ds.earthml.guessed_dims.leadtime
-    time_dim = ds.earthml.guessed_dims.time
-
-    if leadtime_dim is None:
-        raise ValueError("Could not determine forecast lead-time dimension")
-
-    if time_dim is None:
-        raise ValueError("Could not determine forecast time dimension")
-
-    selected_leadtimes = (
-        s.leadtimes
-        if wanted_leadtimes is None
-        else wanted_leadtimes
-    )
-
-    missing_leadtimes = (
-        set(selected_leadtimes)
-        - set(s.leadtimes)
-    )
-
-    if missing_leadtimes:
-        raise ValueError(
-            f"Requested leadtimes {sorted(missing_leadtimes)} "
-            f"are not available. "
-            f"Available leadtimes: {list(s.leadtimes)}"
-        )
-
-    return selected_leadtimes
-
-
 def _select_plot_channels(
     field: xr.DataArray,
     field_name: FieldName | AggFieldName,
@@ -620,15 +367,21 @@ def _select_plot_channels(
         else PLOT_TARGET_CHANNELS
     )
 
-    if "channel" not in field.dims:
+    channel_dim = (
+        "input_channel"
+        if field_name == "input"
+        else "target_channel"
+    )
+
+    if channel_dim not in field.dims:
         if wanted_channels is not None and 0 not in wanted_channels:
             return {}
 
         return {0: field}
 
-    available_channels = list(
-        range(field.sizes["channel"])
-    )
+    available_channels = [
+        int(c) for c in field[channel_dim].values
+    ]
 
     selected_channels = (
         available_channels
@@ -645,356 +398,12 @@ def _select_plot_channels(
         )
 
     return {
-        channel: field.isel(channel=channel, drop=True)
+        channel: field.sel(
+            {channel_dim: channel},
+            drop=True,
+        )
         for channel in selected_channels
     }
-
-# ======================================================
-# Physical fields
-# ======================================================
-
-def get_physical_fields(
-    s: Settings,
-    time_range: tuple[str, str] | TimeRangeSplit,
-    wanted_leadtimes: Sequence | None = None,
-    wanted_times: Sequence[str] | None = None,
-    inference_period: TimeRangeSplit | tuple[str, str] | None = None,
-    interpolate: bool = True,
-) -> Fields:
-    valid_time_range = _select_range(s, time_range)
-
-    # Whole available region spatial coordinates
-    valid_lat_range, valid_lon_range = _get_valid_spatial_range(s)
-
-    # Select correct MLFC path
-    mlfc_path = None
-
-    if inference_period is not None:
-        inference_period = _select_range(s, inference_period)
-        requested_start, requested_end = map(
-            pd.Timestamp,
-            valid_time_range,
-        )
-
-        inference_start, inference_end = map(
-            pd.Timestamp,
-            inference_period,
-        )
-
-        if not (
-            inference_start <= requested_start
-            and requested_end <= inference_end
-        ):
-            raise ValueError(
-                "Requested time range is not covered by the "
-                "inference period:\n"
-                f"  Requested: {valid_time_range}\n"
-                f"  Inference: {inference_period}"
-            )
-
-        inference_start_str, inference_end_str = inference_period
-
-        mlfc_path = (
-            s.exp_dir
-            / "inference"
-            / f"{inference_start_str}_{inference_end_str}"
-            / "test_corrected.zarr"
-        )
-
-        if not mlfc_path.exists():
-            raise FileNotFoundError(
-                f"Inference results not found: {mlfc_path}"
-            )
-
-    # ------------------------------------------------------
-    # Obtain fields
-    # ------------------------------------------------------
-
-    fc, an, mlfc = get_and_subset_datasets(
-        s,
-        leadtime_units=LeadtimeUnit(s.leadtime_unit),
-        lat_range=valid_lat_range,
-        lon_range=valid_lon_range,
-        time_range=valid_time_range,
-        interpolate=interpolate,
-        mlfc_path=mlfc_path,
-    )
-
-    if mlfc is not None:
-        mlfc = mlfc.assign_coords(
-            leadtime=s.leadtimes
-        )
-
-    fields = Fields(
-        input=fc[s.var_fc],
-        target=an[s.var_an],
-        corrected=mlfc[s.var_fc] if mlfc is not None else None,
-    )
-
-    # ------------------------------------------------------
-    # Lead-time selection
-    # ------------------------------------------------------
-
-    leadtime_dim = fields.input.earthml.guessed_dims.leadtime
-
-    selected_leadtimes = _leadtime_selection(
-        s=s,
-        ds=fc,
-        wanted_leadtimes=wanted_leadtimes,
-    )
-
-    fields = fields.sel(
-        **{leadtime_dim: selected_leadtimes}
-    )
-
-    # ------------------------------------------------------
-    # Initialization-time selection
-    # ------------------------------------------------------
-
-    time_dim = fields.input.earthml.guessed_dims.time
-
-    if wanted_times is not None:
-        requested_times = pd.to_datetime(wanted_times)
-
-        available_times = pd.DatetimeIndex(
-            fields.input[time_dim].values
-        )
-
-        missing_times = requested_times[
-            ~requested_times.isin(available_times)
-        ]
-
-        if len(missing_times) > 0:
-            print(
-                "WARNING: requested initialization times not available: "
-                f"{list(missing_times)}"
-            )
-
-        selected_times = requested_times[
-            requested_times.isin(available_times)
-        ]
-
-        fields = fields.sel(
-            **{time_dim: selected_times}
-        )
-
-    return fields
-
-
-def get_physical_anomaly_fields(
-    s: Settings,
-    fields: Fields,
-    clim_time_range: tuple[str, str] | TimeRangeSplit,
-    clim_period: ClimPeriod,
-    clim_rolling_window: int | None = None,
-    interpolate: bool = True,
-    recalculate_climatology: bool = True,
-    build_analysis: bool = True,
-) -> Fields:
-    valid_clim_time_range = _select_range(s, clim_time_range)
-    valid_lat_range, valid_lon_range = _get_valid_spatial_range(s)
-
-    fc_da, an_da, mlfc_da = fields.input, fields.target, fields.corrected
-
-    # ------------------------------------------------------
-    # Climatologies
-    # ------------------------------------------------------
-
-    fc_clim, an_clim, mlfc_clim = (
-        calculate_save_and_subset_climatologies(
-            s,
-            leadtime_units=s.leadtime_unit,
-            force=recalculate_climatology,
-            clim_period=clim_period,
-            rolling_window=clim_rolling_window,
-            rolling_center=True,
-            rolling_min_periods=1,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_clim_time_range,
-            time_start=None,
-            interpolate=interpolate,
-            engine="zarr",
-            build_analysis=build_analysis,
-            coord_rename_fc=None,
-            coord_rename_an=None,
-        )
-    )
-
-    clim_fields = Fields(
-        input=fc_clim[s.var_fc],
-        target=an_clim[s.var_an],
-        corrected=(
-            mlfc_clim[s.var_fc]
-            if mlfc_clim is not None
-            else None
-        ),
-    )
-
-    leadtime_dim = fields.input.earthml.guessed_dims.leadtime
-    time_dim = fields.input.earthml.guessed_dims.time
-
-    selected_leadtimes = fields.input[leadtime_dim].values
-
-    clim_fields = clim_fields.sel(
-        **{leadtime_dim: selected_leadtimes}
-    )
-
-    # ------------------------------------------------------
-    # Stack climatologies
-    # ------------------------------------------------------
-
-    fc_clim_da = stack_hour_clim(
-        clim_fields.input,
-        clim_period,
-    )
-
-    an_clim_da = stack_hour_clim(
-        clim_fields.target,
-        clim_period,
-    )
-
-    mlfc_clim_da = (
-        stack_hour_clim(
-            clim_fields.corrected,
-            clim_period,
-        )
-        if clim_fields.corrected is not None
-        else None
-    )
-
-    # ------------------------------------------------------
-    # Calculate anomalies
-    # ------------------------------------------------------
-
-    fc_anom_da = (
-        groupby_period(
-            fc_da,
-            time_dim,
-            clim_period,
-        )
-        - fc_clim_da
-    )
-
-    an_anom_da = (
-        groupby_period(
-            an_da,
-            time_dim,
-            clim_period,
-        )
-        - an_clim_da
-    )
-
-    mlfc_anom_da = (
-        groupby_period(
-            mlfc_da,
-            time_dim,
-            clim_period,
-        )
-        - mlfc_clim_da
-        if mlfc_da is not None and mlfc_clim_da is not None
-        else None
-    )
-
-    return Fields(
-        input=fc_anom_da,
-        target=an_anom_da,
-        corrected=mlfc_anom_da,
-    )
-
-# ============================================================================
-# Normalized fields (read from training outputs, never reconstructed)
-# ============================================================================
-
-def get_normalized_dataset(
-    s: Settings,
-    split: Literal["train", "val", "test"],
-    leadtime: int,
-    inference_period: TimeRangeSplit | tuple[str, str] | None = None,
-) -> xr.Dataset:
-    if inference_period is None:
-        path = s.output_dir / f"{split}_normalized.zarr"
-    else:
-        if split != "test":
-            raise ValueError("Custom inference normalized datasets use the test split")
-        start, end = _select_range(s, inference_period)
-        path = (
-            s.exp_dir
-            / "inference"
-            / f"{start}_{end}"
-            / "test_normalized.zarr"
-        )
-    if not path.exists():
-        raise FileNotFoundError(f"Normalized fields not found: {path}")
-
-    ds = open_zarr(path)
-    required = {"input", "target", "prediction", "baseline"}
-    missing = required - set(ds.data_vars)
-    if missing:
-        raise ValueError(f"Missing fields in {path}: {sorted(missing)}")
-
-    if "leadtime" not in ds.dims:
-        raise ValueError(f"Missing leadtime dimension in {path}")
-    available_leadtimes = ds["leadtime"].values
-    if leadtime not in available_leadtimes:
-        raise ValueError(
-            f"Leadtime {leadtime} is missing from {path}; "
-            f"available: {available_leadtimes.tolist()}"
-        )
-
-    ds = ds.sel(leadtime=leadtime, drop=True)
-
-    # Neural ensembles need an explicit member-selection policy;
-    # do not silently average independently normalized predictions.
-    if "neural_member" in ds.dims:
-        raise NotImplementedError(
-            "Select a neural member explicitly before plotting normalized fields"
-        )
-
-    return ds
-
-
-def get_normalized_fields(
-    ds: xr.Dataset,
-    init_time: pd.Timestamp,
-    sample_within_init: int,
-) -> Fields:
-    sample = ds.sel(time=np.datetime64(init_time))
-
-    if "sample_within_init" in sample.dims:
-        sample = sample.sel(sample_within_init=sample_within_init, drop=True)
-    elif sample_within_init != 0:
-        raise ValueError(
-            "Cannot select a nonzero sample from a single-sample dataset"
-        )
-
-    def get_field(name: str) -> xr.DataArray:
-        da = sample[name]
-        channel_dim = "input_channel" if name == "input" else "target_channel"
-        if channel_dim not in da.dims:
-            raise ValueError(f"Missing {channel_dim!r} in normalized {name}")
-        da = da.rename({channel_dim: "channel"})
-
-        # Apply saved validity masks when present. Older normalized stores
-        # may lack masks; filled invalid zeros cannot be recovered from them.
-        mask_name = "input_mask" if name == "input" else "target_mask"
-        if mask_name in sample:
-            mask = sample[mask_name]
-            if channel_dim in mask.dims:
-                mask = mask.rename({channel_dim: "channel"})
-            da = da.where(mask.astype(bool))
-
-        return da.assign_attrs(
-            units="normalized", long_name=f"normalized {name}"
-        )
-
-    return Fields(
-        input=get_field("input"),
-        target=get_field("target"),
-        baseline=get_field("baseline"),
-        corrected=get_field("prediction"),  # Saved normalized NN output.
-    )
-
 
 # ============================================================================
 # Subset helpers
@@ -1137,8 +546,22 @@ def get_selected_samples(
 
         for split in selected_splits:
             ds = get_normalized_dataset(
-                s, split, leadtime, inference_period=INFERENCE_PERIOD
+                s=s,
+                split=split,
+                leadtime=leadtime,
+                inference_period=INFERENCE_PERIOD,
+                neural_member=NEURAL_MEMBER,
+                source=NORMALIZED_SOURCE,
+                interpolate_analysis=INTERPOLATE,
+                allow_refit=ALLOW_NORMALIZER_REFIT,
             )
+
+            if "neural_member" in ds.dims:
+                raise ValueError(
+                    "Select NEURAL_MEMBER explicitly when "
+                    "plotting normalized neural ensemble fields"
+                )
+
             available_times = pd.DatetimeIndex(ds.time.values)
 
             times = (
@@ -1160,10 +583,15 @@ def get_selected_samples(
 
             for init_time in times:
                 time_index = int(available_times.get_loc(init_time))
+
                 for sample_within_init in sample_indices:
                     fields = get_normalized_fields(
-                        ds, pd.Timestamp(init_time), sample_within_init
+                        ds=ds,
+                        init_time=pd.Timestamp(init_time),
+                        sample_within_init=sample_within_init,
+                        apply_masks=True,
                     )
+
                     selected_samples.append((
                         time_index * n_per_init + sample_within_init,
                         pd.Timestamp(init_time),
@@ -1174,8 +602,9 @@ def get_selected_samples(
         return selected_samples
 
     # ----------------------------------------------------------
-    # Physical: preserve original forecast/analysis/MLFC behavior.
+    # Physical: preserve original forecast/analysis/MLFC behavior
     # ----------------------------------------------------------
+
     physical_fields = get_physical_fields(
         s=s,
         time_range=TIME_SPLIT,
@@ -1186,6 +615,7 @@ def get_selected_samples(
         ),
         inference_period=INFERENCE_PERIOD,
         interpolate=INTERPOLATE,
+        build_analysis=BUILD_ANALYSIS,
     )
 
     time_dim = physical_fields.input.earthml.guessed_dims.time
@@ -1310,7 +740,7 @@ def plot_fields(
     ] = {}
 
     space = (
-        "normalized"
+        f"normalized_{NORMALIZED_SOURCE}"
         if normalized
         else "physical_anomaly" if PHYSICAL_ANOMALIES
         else "physical"
@@ -1485,7 +915,7 @@ def plot_aggregated(
     ]
 
     space = (
-        "normalized"
+        f"normalized_{NORMALIZED_SOURCE}"
         if normalized
         else "physical_anomaly" if PHYSICAL_ANOMALIES
         else "physical"
