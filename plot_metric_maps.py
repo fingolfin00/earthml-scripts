@@ -882,7 +882,7 @@ def main() -> None:
                             )
 
                             link = (
-                                s.plot_dir
+                                model_plot_folders["mlfc"]
                                 / common_path
                                 / filename
                             )
