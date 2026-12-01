@@ -53,6 +53,7 @@ from earthml import (
     log_renderable,
     build_net,
     diagnostics,
+    save_normalized_fields,
 )
 
 
@@ -3782,129 +3783,6 @@ def convert_to_xarray(
     )
 
     return pred_ds_raw
-
-
-def save_normalized_fields(
-    dataset: XarrayDataset,
-    inputs: torch.Tensor,
-    targets: torch.Tensor,
-    predictions: torch.Tensor,
-    baseline: torch.Tensor,
-    filepath: Path,
-    baseline_zero_correction: torch.Tensor | None = None,
-) -> None:
-    """Save normalized NN tensors with time, channel and spatial coordinates."""
-
-    if inputs.ndim != 4 or targets.ndim != 4 or predictions.ndim != 4:
-        raise ValueError("Expected normalized tensors with shape (N,C,H,W)")
-
-    if targets.shape != predictions.shape:
-        raise ValueError("Target/prediction shape mismatch")
-
-    if inputs.shape[0] != targets.shape[0]:
-        raise ValueError("Input/target sample count mismatch")
-
-    if baseline.shape != targets.shape:
-        raise ValueError(f"Baseline/target shape mismatch: {baseline.shape} != {targets.shape}")
-
-    if (
-        baseline_zero_correction is not None
-        and baseline_zero_correction.shape != targets.shape
-    ):
-        raise ValueError("Zero-correction baseline/target shape mismatch")
-
-    ref_ds = dataset.input_ds
-
-    time_dim = ref_ds.earthml.guessed_dims.time
-    lat_dim = ref_ds.earthml.guessed_dims.latitude
-    lon_dim = ref_ds.earthml.guessed_dims.longitude
-
-    if time_dim is None or lat_dim is None or lon_dim is None:
-        raise ValueError("Cannot determine input dataset dimensions")
-
-    times = np.asarray(ref_ds[time_dim].values)
-    n_times = len(times)
-    n_samples_per_init = dataset.samples_per_init
-
-    if inputs.shape[0] != n_times * n_samples_per_init:
-        raise ValueError(
-            "Cannot reshape normalized tensors into initialization times: "
-            f"{inputs.shape[0]} != {n_times} * {n_samples_per_init}"
-        )
-
-    if inputs.shape[-2:] != (
-        len(ref_ds[lat_dim]),
-        len(ref_ds[lon_dim]),
-    ):
-        raise ValueError("Input grid does not match dataset coordinates")
-
-    if targets.shape[-2:] != inputs.shape[-2:]:
-        raise ValueError("Input and target grids differ")
-
-    def reshape(tensor: torch.Tensor) -> np.ndarray:
-        values = tensor.detach().float().cpu().numpy()
-        return values.reshape(
-            n_times,
-            n_samples_per_init,
-            values.shape[1],
-            values.shape[2],
-            values.shape[3],
-        )
-
-    dims = (
-        time_dim,
-        "sample_within_init",
-        "input_channel",
-        lat_dim,
-        lon_dim,
-    )
-
-    target_dims = (
-        time_dim,
-        "sample_within_init",
-        "target_channel",
-        lat_dim,
-        lon_dim,
-    )
-
-    ds = xr.Dataset(
-        data_vars={
-            "input": (dims, reshape(inputs)),
-            "target": (target_dims, reshape(targets)),
-            "prediction": (target_dims, reshape(predictions)),
-            "baseline": (target_dims, reshape(baseline)),
-        },
-        coords={
-            time_dim: times,
-            "sample_within_init": np.arange(n_samples_per_init),
-            "input_channel": np.arange(inputs.shape[1]),
-            "target_channel": np.arange(targets.shape[1]),
-            lat_dim: ref_ds[lat_dim].values,
-            lon_dim: ref_ds[lon_dim].values,
-        },
-        attrs={
-            "description": "Normalized NN input, target, prediction and original-forecast baseline",
-        },
-    )
-
-    if baseline_zero_correction is not None:
-        ds["baseline_zero_correction"] = (
-            target_dims,
-            reshape(baseline_zero_correction),
-        )
-
-    if n_samples_per_init == 1:
-        ds = ds.isel(sample_within_init=0, drop=True)
-
-    ds = ds.chunk(
-        safe_chunk_spec(ds, ref_ds)
-    ).unify_chunks()
-
-    save_zarr(
-        ds,
-        filepath,
-        safe_chunk_spec(ds, ref_ds),
-    )
 
 
 def print_training_recap(
