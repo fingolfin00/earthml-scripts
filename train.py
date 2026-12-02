@@ -176,8 +176,25 @@ ABLATIONS = {
     # ],
     # "smaatunet_kwargs.base_channels": [
     #     32,
-    #     64,
     #     128,
+    # ],
+    # "smaatunet_kwargs.depth": [
+    #     3,
+    #     # 7,
+    # ],
+    # "smaatunet_kwargs.kernels_per_layer": [
+    #     1,
+    #     3,
+    # ],
+    # "smaatunet_kwargs.conv_kernel_size": [
+    #     3,
+    #     7,
+    # ],
+    # "smaatunet_kwargs.use_cbam": [
+    #     False,
+    # ],
+    # "smaatunet_kwargs.use_unet_skip_connections": [
+    #     False,
     # ],
     # "seed": [
     #     41,
@@ -522,6 +539,7 @@ def main() -> None:
                     5,
                     6,
                 ],
+                seasonal_window_size=3,
 
                 # SPS4 experiment
                 train_start="1993-01-01",
@@ -547,7 +565,10 @@ def main() -> None:
 
                 target_mode="analysis",
 
+                # seed=(41, 42),
+                # neural_repeats=2,
                 seed=42,
+                neural_repeats=1,
 
                 channel_representation="variable",
                 # output_realizations="ensemble",
@@ -558,22 +579,23 @@ def main() -> None:
 
                 normalization="full",
 
-                normalization_input_mean="sample",
-                normalization_input_std="sample",
-                normalization_target_mean=0,
+                normalization_input_mean="channel",
+                normalization_input_std="channel",
+                normalization_target_mean="channel",
+                # normalization_target_mean=0, # residual
                 normalization_target_std="channel",
 
                 sample_target_mean="input", # only for sample modes
                 sample_target_std="input", # only for sample modes
 
                 extra_input_variables=(
-                #   "mslp",
-                #   # "t2m",
-                #   "u10",
-                #   "v10",
-                #   "tprate",
-                #   "d2m",
-                #   "sst",
+                  # "mslp",
+                  # # "t2m",
+                  # "u10",
+                  # "v10",
+                  # "tprate",
+                  # "d2m",
+                  # "sst",
                 ),
 
                 temporal_evolution_encoding=(
@@ -1077,6 +1099,7 @@ def train(
                 materialize=False,
                 orography_ds=orography_ds,
                 defer_dataset_creation=defer_dataset_creation,
+                compute_climatologies=SAVE_NORMALIZED_FIELDS,
             )
 
             for (
@@ -3043,43 +3066,36 @@ def _test(
     # No ML correction baseline
     # ----------------------------------------------------------
 
-    zero_correction_norm = None
+    zero_correction_norm = get_normalized_zero_correction_baseline(
+        s=s,
+        dataset=dataset,
+        normalize_target=normalize_target,
+        target_sample_kwargs=target_sample_kwargs,
+        months=test_months,
+    )
 
-    if s.target_mode in {
-        "residual",
-        "residual_realization",
-        "anomaly_residual",
-        "anomaly_residual_realization",
-    }:
-        zero_correction_norm = get_normalized_zero_correction_baseline(
-            dataset=dataset,
-            normalize_target=normalize_target,
-            target_sample_kwargs=target_sample_kwargs,
-            months=test_months,
-        )
+    if zero_correction_norm.shape != targets_norm.shape:
+        raise ValueError("Zero-correction baseline shape mismatch")
 
-        zero_diagnostics = diagnostics(
-            preds=preds_norm,
-            target=targets_norm,
-            mask=masks,
-            latitudes=latitudes,
-            baseline=zero_correction_norm,
-        )
+    zero_diagnostics = diagnostics(
+        preds=preds_norm,
+        target=targets_norm,
+        mask=masks,
+        latitudes=latitudes,
+        baseline=zero_correction_norm,
+    )
 
-        zero_table = Table(
-            zero_diagnostics,
-            title="Normalized diagnostics - ML contribution",
-            params_name="Metric",
-            nested_rows=True,
-        ).table
+    zero_table = Table(
+        zero_diagnostics,
+        title="Normalized diagnostics - ML contribution",
+        params_name="Metric",
+        nested_rows=True,
+    ).table
 
-        log_renderable(
-            zero_table,
-            logger=logger,
-        )
-
-        if zero_correction_norm.shape != targets_norm.shape:
-            raise ValueError("Zero-correction baseline shape mismatch")
+    log_renderable(
+        zero_table,
+        logger=logger,
+    )
 
     diag_table_to_print = Table(
         diagnostic_table,
@@ -3157,6 +3173,17 @@ def _test(
         if baseline_norm is None:
             raise RuntimeError("Normalized baseline was not computed")
 
+        climatological_norm = get_normalized_baseline(
+            s=s,
+            dataset=dataset,
+            normalize_target=normalize_target,
+            target_sample_kwargs=target_sample_kwargs,
+            months=test_months,
+            fc_clim=fc_clim,
+            an_clim=an_clim,
+            climatological=True,
+        )
+
         save_normalized_fields(
             dataset=dataset,
             inputs=inputs_norm,
@@ -3165,6 +3192,7 @@ def _test(
             baseline=baseline_norm,
             filepath=normalized_store,
             baseline_zero_correction=zero_correction_norm,
+            baseline_climatological=climatological_norm,
         )
 
         del inputs_norm, targets_check
