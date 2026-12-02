@@ -44,7 +44,57 @@ from earthml.metrics import (
 # Definitions
 # ============================================================================
 
+ReferenceMode = Literal[
+    "global",
+    "median",
+    "sample_mean",
+    "sample_std",
+    "sample_min",
+    "sample_max",
+    "q05",
+    "q25",
+    "q75",
+    "q95",
+    "mean_minus_std",
+    "mean_plus_std",
+]
+
+BaselineName = Literal[
+    "baseline",
+    "baseline_climatological",
+    "baseline_zero_correction",
+]
+
+class ReferenceSpec(TypedDict):
+    field: FieldName
+    mode: ReferenceMode
+    linestyle: str
+    linewidth: float
+    alpha: float
+    label: str
+
+class DistributionReferenceSpec(ReferenceSpec):
+    quantities: tuple[str, ...]
+
+class MeanStdReferenceSpec(ReferenceSpec):
+    marker: str
+    markersize: float
+    markeredgecolor: str
+    markeredgewidth: float
+
+class ReferenceBandSpec(TypedDict):
+    field: FieldName
+    lower_mode: ReferenceMode
+    upper_mode: ReferenceMode
+    alpha: float
+    linewidth: float
+    label: str
+
+class DistributionReferenceBandSpec(ReferenceBandSpec):
+    quantities: tuple[str, ...]
+
 RealizationMode = Literal["member", "all", "mean"]
+
 SAMPLE_DIM = "sample_within_init"
 SAMPLE_KEYS = ["time", SAMPLE_DIM]
 
@@ -172,12 +222,10 @@ LON_RANGE: tuple[float, float] | None = None
 
 NORMALIZED_DISTRIBUTION = True
 
-# Same normalized-field source policy as plot_maps.py.
 NORMALIZED_SOURCE: Literal["saved", "reconstructed", "auto"] = "reconstructed"
 
-BaselineName = Literal["baseline", "baseline_climatological", "baseline_zero_correction"]
+# Do not apply for input, target, corrected, corrected_error and corrected_squared_error
 DISTRIBUTION_BASELINE: BaselineName = "baseline_zero_correction"
-PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
 
 # Applies to both normalized and physical distribution/diagnostic fields
 # member: one member; all: every member separately; mean: ensemble maps first
@@ -187,10 +235,6 @@ REALIZATION_MODE: RealizationMode = "mean"
 # Histograms/KDEs and diagnostics still use the selected member
 MEAN_STD_BACKGROUND_ALL_MEMBERS = True
 
-# match: evaluate the same member(s) or ensemble mean as the plotted fields.
-# mean: color plotted samples by ensemble-mean performance instead.
-# The default preserves the previous physical ensemble-mean performance setting.
-PERFORMANCE_REALIZATION_MODE: Literal["match", "mean"] = "match"
 CLIM_TIME_RANGE = "train"
 CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW: int | None = None
@@ -315,100 +359,79 @@ DISTRIBUTION_FIT_LINESTYLE = "--"
 # Reference drawing
 # ----------------------------------------------------------------------------
 
-ReferenceMode = Literal[
-    "global",
-    "median",
-    "sample_mean",
-    "sample_std",
-    "sample_min",
-    "sample_max",
-    "q05",
-    "q25",
-    "q75",
-    "q95",
-    "mean_minus_std",
-    "mean_plus_std",
+DISTRIBUTION_REFERENCES: list[DistributionReferenceSpec] = [
+    DistributionReferenceSpec(
+        field="target",
+        mode="sample_mean",
+        quantities=(
+            "mean",
+            "std",
+            # "skewness",
+            # "excess_kurtosis",
+        ),
+        linestyle="--",
+        linewidth=1.0,
+        alpha=0.8,
+        label="target centroid",
+    ),
 ]
 
-ReferenceSpec = tuple[str, ReferenceMode]
-
-ReferenceBandSpec = tuple[
-    str,
-    ReferenceMode,
-    ReferenceMode,
+DISTRIBUTION_REFERENCE_BANDS: list[DistributionReferenceBandSpec] = [
+    DistributionReferenceBandSpec(
+        field="target",
+        lower_mode="q25",
+        upper_mode="q75",
+        quantities=(
+            "mean",
+            "std",
+            # "skewness",
+            # "excess_kurtosis",
+        ),
+        alpha=0.12,
+        linewidth=0.8,
+        label="target interquartile range",
+    ),
 ]
 
-DISTRIBUTION_REFERENCES_MEAN: list[ReferenceSpec] = [
-    # ("input", "median"),
-    # ("input", "sample_mean"),
-    # ("input", "global"),
-    # ("target", "median"),
-    # ("target", "sample_mean"),
-    # ("target", "global"),
-]
-
-DISTRIBUTION_REFERENCES_STD: list[ReferenceSpec] = [
-    # ("input", "median"),
-    # ("input", "sample_mean"),
-    # ("input", "global"),
-    # ("target", "median"),
-    # ("target", "sample_mean"),
-    # ("target", "global"),
-]
-
-DISTRIBUTION_REFERENCE_BANDS_MEAN: list[ReferenceBandSpec] = [
-    # ("input", "q25", "q75"),
-    # ("target", "q25", "q75"),
-]
-
-DISTRIBUTION_REFERENCE_BANDS_STD: list[ReferenceBandSpec] = [
-    # ("input", "q25", "q75"),
-    # ("target", "q25", "q75"),
-]
-
-DISTRIBUTION_REFERENCE_BANDS: list[ReferenceBandSpec] = [
-    # ("input", "q25", "q75"),
-    # ("target", "q25", "q75"),
-]
-
-MEAN_STD_REFERENCES: list[ReferenceSpec] = [
-    # ("input", "global"),
-    ("target", "global"),
-    # ("corrected", "global"),
-    # ("input", "sample_mean"),
-    # ("target", "sample_mean"),
+MEAN_STD_REFERENCES: list[MeanStdReferenceSpec] = [
+    MeanStdReferenceSpec(
+        field="target",
+        mode="sample_mean",
+        # mode="global",
+        marker="s",
+        markersize=7,
+        markeredgecolor="black",
+        markeredgewidth=0.8,
+        linestyle="--",
+        linewidth=0,
+        alpha=0.8,
+        label="target centroid",
+    ),
+    MeanStdReferenceSpec(
+        field="corrected",
+        mode="sample_mean",
+        # mode="global",
+        marker="o",
+        markersize=7,
+        markeredgecolor="black",
+        markeredgewidth=0.8,
+        linestyle=":",
+        linewidth=0,
+        alpha=0.8,
+        label="corrected centroid",
+    ),
 ]
 
 MEAN_STD_REFERENCE_BANDS: list[ReferenceBandSpec] = [
-    # ("input", "q25", "q75"),
-    # ("target", "q25", "q75"),
+    # ReferenceBandSpec(
+    #     field="target",
+    #     lower_mode="q25",
+    #     upper_mode="q75",
+    #     alpha=0.12,
+    #     linewidth=0.8,
+    #     label="target interquartile range",
+    # ),
 ]
-
-REFERENCE_BAND_ALPHA = 0.12
-
-REFERENCE_LINESTYLES = {
-    "global": "-",
-    "median": ":",
-    "sample_mean": "--",
-}
-
-REFERENCE_LINEWIDTH = {
-    "global": 1,
-    "median": 1,
-    "sample_mean": 1,
-}
-
-REFERENCE_ALPHA = {
-    "global": 0.8,
-    "median": 0.8,
-    "sample_mean": 0.8,
-}
-
-REFERENCE_MODE_LABELS = {
-    "global": "global avg",
-    "median": "median",
-    "sample_mean": "avg per-sample",
-}
 
 # ----------------------------------------------------------------------------
 # Performance and coloring
@@ -419,6 +442,12 @@ PERFORMANCE_SPLIT: Literal["train", "val", "test"] = "test"
 
 PERFORMANCE_METRIC = "rmse"
 PERFORMANCE_METRICS_NORMALIZED = False
+
+# match: evaluate the same member(s) or ensemble mean as the plotted fields.
+# mean: color plotted samples by ensemble-mean performance instead.
+# The default preserves the previous physical ensemble-mean performance setting.
+PERFORMANCE_REALIZATION_MODE: Literal["match", "mean"] = "match"
+PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
 
 PERFORMANCE_IMPROVEMENT_UNIT: ImprovementUnit = "Δ"
 PERFORMANCE_REFERENCE_TIME_PERIOD: PeriodReference = "init"
@@ -436,16 +465,16 @@ PERFORMANCE_CMAP = "RdBu"
 # Values outside the range are clipped to the endpoint colors
 PERFORMANCE_COLOR_QUANTILE = 0.90
 
-# Scatter settings
-PERFORMANCE_SCATTER_SIZE = 14
-PERFORMANCE_SCATTER_ALPHA = 0.90
+# Foreground mean-std scatter
+PERFORMANCE_SCATTER_SIZE = 24
+PERFORMANCE_SCATTER_ALPHA = 1.0
+PERFORMANCE_SCATTER_EDGECOLOR = "0.2"
+PERFORMANCE_SCATTER_LINEWIDTH = 0.5
 
-# Non-performance-colored scatter points use the same neutral appearance
-# regardless of whether they belong to train, validation, or test
-# SCATTER_COLOR = "0.45"
+# Background mean-std scatter
 SCATTER_COLOR = None
-SCATTER_SIZE = 6
-SCATTER_ALPHA = 0.1
+SCATTER_SIZE = 5
+SCATTER_ALPHA = 0.12
 
 # ----------------------------------------------------------------------------
 # Metric vs performance scatter plots
@@ -844,6 +873,7 @@ def select_physical_fields(
     fc = fields.input
     if fields.corrected is None:
         raise ValueError("MLFC dataset is required")
+
     p = fields.corrected
     y = fields.target
     dim = "realization"
@@ -908,24 +938,28 @@ def select_physical_fields(
             return da.assign_coords({SAMPLE_DIM: sample_ids})
         if dim in da.dims:
             da = da.isel({dim: 0}, drop=True)
-        # Deterministic analysis and ensemble-mean residual references apply
-        # to every member, not only to member zero.
+
+        # Deterministic analysis and ensemble-mean residual references apply to every member, not only to member zero
         return da.expand_dims({SAMPLE_DIM: sample_ids})
 
     fc, y, p, b = map(select, (fc, y, p, b))
     time_dim = fc.earthml.guessed_dims.time
     if time_dim is None:
         raise ValueError("Missing physical time dimension")
+
     times = fc.get_index(time_dim)
     if not times.is_unique:
         raise ValueError("Physical initialization timestamps must be unique")
+
     for da in (y, p, b):
         index = da.get_index(time_dim)
         if not index.is_unique:
             raise ValueError("Physical initialization timestamps must be unique")
         times = times.intersection(index)
+
     if times.empty:
         raise ValueError("No common physical timestamps")
+
     fc, y, p, b = (da.sel({time_dim: times}) for da in (fc, y, p, b))
     return align_evaluation_fields(Fields(input=fc, target=y, corrected=p, baseline=b))
 
@@ -958,22 +992,21 @@ def get_required_fields() -> set[str]:
         required.update(DISTRIBUTION_MEAN_STD_SCATTER_FIELDS)
 
     if PLOT_DISTRIBUTIONS:
-        for specs in (
-            DISTRIBUTION_REFERENCES_MEAN,
-            DISTRIBUTION_REFERENCES_STD,
-        ):
-            required.update(field for field, _ in specs)
+        required.update(
+            ref["field"]
+            for ref in DISTRIBUTION_REFERENCES
+            if any(q in DISTRIBUTION_QUANTITIES for q in ref["quantities"])
+        )
 
-        for specs in (
-            DISTRIBUTION_REFERENCE_BANDS_MEAN,
-            DISTRIBUTION_REFERENCE_BANDS_STD,
-            DISTRIBUTION_REFERENCE_BANDS,
-        ):
-            required.update(field for field, _, _ in specs)
+        required.update(
+            ref["field"]
+            for ref in DISTRIBUTION_REFERENCE_BANDS
+            if any(q in DISTRIBUTION_QUANTITIES for q in ref["quantities"])
+        )
 
     if PLOT_MEAN_STD_SCATTERS:
-        required.update(field for field, _ in MEAN_STD_REFERENCES)
-        required.update(field for field, _, _ in MEAN_STD_REFERENCE_BANDS)
+        required.update(ref["field"] for ref in MEAN_STD_REFERENCES)
+        required.update(ref["field"] for ref in MEAN_STD_REFERENCE_BANDS)
 
     if PLOT_DIAGNOSTIC_SCATTERS:
         required.update(DIAGNOSTIC_FIELDS)
@@ -2613,30 +2646,14 @@ def get_reference_band(
 
 def reference_style(
     split: str,
-    mode: ReferenceMode,
+    ref: ReferenceSpec,
 ) -> dict:
     return {
         "color": SPLIT_COLORS[split],
-        "linestyle": REFERENCE_LINESTYLES.get(mode, "-."),
-        "linewidth": REFERENCE_LINEWIDTH.get(mode, 1),
-        "alpha": REFERENCE_ALPHA.get(mode, 0.8),
+        "linestyle": ref["linestyle"],
+        "linewidth": ref["linewidth"],
+        "alpha": ref["alpha"],
     }
-
-
-def reference_label(
-    field: str,
-    mode: ReferenceMode,
-    value: float | None = None,
-) -> str:
-    label = (
-        f"{field} "
-        f"{REFERENCE_MODE_LABELS.get(mode, mode)}"
-    )
-
-    if value is not None:
-        label += f": {value:.3f}"
-
-    return label
 
 
 def draw_distribution_reference_bands(
@@ -2646,21 +2663,28 @@ def draw_distribution_reference_bands(
     space: str,
     split: str,
     channel: int,
-    quantity: Literal["min", "max", "mean", "std"],
-    bands: list[ReferenceBandSpec],
+    quantity: Literal[
+        "min",
+        "max",
+        "mean",
+        "std",
+        "skewness",
+        "excess_kurtosis",
+    ],
+    bands: list[DistributionReferenceBandSpec],
 ) -> list[Patch]:
     handles = []
 
-    for field, lower_mode, upper_mode in bands:
+    for ref in bands:
         lower, upper = get_reference_band(
             stats,
-            field=field,
+            field=ref["field"],
             space=space,
             split=split,
             channel=channel,
             quantity=quantity,
-            lower_mode=lower_mode,
-            upper_mode=upper_mode,
+            lower_mode=ref["lower_mode"],
+            upper_mode=ref["upper_mode"],
         )
 
         if not np.isfinite([lower, upper]).all():
@@ -2669,7 +2693,7 @@ def draw_distribution_reference_bands(
         color = SPLIT_COLORS[split]
 
         label = (
-            f"{split} {field} {lower_mode}–{upper_mode}: "
+            f"{split} {ref['label']}: "
             f"[{lower:.3f}, {upper:.3f}]"
         )
 
@@ -2677,15 +2701,17 @@ def draw_distribution_reference_bands(
             lower,
             upper,
             color=color,
-            alpha=REFERENCE_BAND_ALPHA,
-            linewidth=0,
+            alpha=ref["alpha"],
+            linewidth=ref["linewidth"],
             zorder=0,
         )
 
         handles.append(
             Patch(
                 facecolor=color,
-                alpha=REFERENCE_BAND_ALPHA,
+                edgecolor=color,
+                linewidth=ref["linewidth"],
+                alpha=ref["alpha"],
                 label=label,
             )
         )
@@ -2703,27 +2729,27 @@ def draw_mean_std_reference_bands(
 ) -> list[Patch]:
     handles = []
 
-    for field, lower_mode, upper_mode in MEAN_STD_REFERENCE_BANDS:
+    for ref in MEAN_STD_REFERENCE_BANDS:
         x0, x1 = get_reference_band(
             stats,
-            field=field,
+            field=ref["field"],
             space=space,
             split=split,
             channel=channel,
             quantity="mean",
-            lower_mode=lower_mode,
-            upper_mode=upper_mode,
+            lower_mode=ref["lower_mode"],
+            upper_mode=ref["upper_mode"],
         )
 
         y0, y1 = get_reference_band(
             stats,
-            field=field,
+            field=ref["field"],
             space=space,
             split=split,
             channel=channel,
             quantity="std",
-            lower_mode=lower_mode,
-            upper_mode=upper_mode,
+            lower_mode=ref["lower_mode"],
+            upper_mode=ref["upper_mode"],
         )
 
         if not np.isfinite([x0, x1, y0, y1]).all():
@@ -2731,7 +2757,7 @@ def draw_mean_std_reference_bands(
 
         color = SPLIT_COLORS[split]
 
-        label = f"{split} {field} {lower_mode}–{upper_mode}"
+        label = f"{split} {ref['label']}"
 
         ax.add_patch(
             Rectangle(
@@ -2740,8 +2766,8 @@ def draw_mean_std_reference_bands(
                 height=y1 - y0,
                 facecolor=color,
                 edgecolor=color,
-                alpha=REFERENCE_BAND_ALPHA,
-                linewidth=0.8,
+                alpha=ref["alpha"],
+                linewidth=ref["linewidth"],
                 zorder=1,
             )
         )
@@ -2749,7 +2775,9 @@ def draw_mean_std_reference_bands(
         handles.append(
             Patch(
                 facecolor=color,
-                alpha=REFERENCE_BAND_ALPHA,
+                edgecolor=color,
+                linewidth=ref["linewidth"],
+                alpha=ref["alpha"],
                 label=label,
             )
         )
@@ -3189,15 +3217,17 @@ def plot_distribution(
         # Reference values and lines
         # ------------------------------------------------------------
 
-        if quantity == "mean":
-            reference_specs = DISTRIBUTION_REFERENCES_MEAN
-            reference_bands = DISTRIBUTION_REFERENCE_BANDS_MEAN
-        elif quantity == "std":
-            reference_specs = DISTRIBUTION_REFERENCES_STD
-            reference_bands = DISTRIBUTION_REFERENCE_BANDS_STD
-        else:
-            reference_specs = []
-            reference_bands = []
+        reference_specs = [
+            ref
+            for ref in DISTRIBUTION_REFERENCES
+            if quantity in ref["quantities"]
+        ]
+
+        reference_bands = [
+            ref
+            for ref in DISTRIBUTION_REFERENCE_BANDS
+            if quantity in ref["quantities"]
+        ]
 
         reference_handles.extend(draw_distribution_reference_bands(
             ax,
@@ -3210,33 +3240,28 @@ def plot_distribution(
         ))
 
 
-        for ref_field, ref_mode in reference_specs:
+        for ref in reference_specs:
             value = get_reference_value(
                 stats,
-                field=ref_field,
+                field=ref["field"],
                 space=space,
                 split=split,
                 channel=channel,
                 quantity=quantity,
-                mode=ref_mode,
+                mode=ref["mode"],
             )
 
-            style = reference_style(
-                split,
-                ref_mode,
-            )
+            if not np.isfinite(value):
+                continue
 
-            label = f"{split}: " + reference_label(
-                ref_field,
-                ref_mode,
-            )
+            style = reference_style(split, ref)
+            label = f"{split}: {ref['label']}"
 
             ax.axvline(
                 value,
                 **style,
                 zorder=3,
             )
-
 
             reference_handles.append(
                 Line2D(
@@ -3542,6 +3567,8 @@ def plot_mean_vs_std(
                     if SCATTER_COLOR is not None
                     else SPLIT_COLORS[split]
                 ),
+                edgecolors="none",
+                linewidths=0,
                 label=split,
                 zorder=2,
             )
@@ -3571,8 +3598,10 @@ def plot_mean_vs_std(
                 c=point_colors,
                 s=PERFORMANCE_SCATTER_SIZE,
                 alpha=PERFORMANCE_SCATTER_ALPHA,
+                edgecolors=PERFORMANCE_SCATTER_EDGECOLOR,
+                linewidths=PERFORMANCE_SCATTER_LINEWIDTH,
                 label=f"{split} (performance)",
-                zorder=4,
+                zorder=5,
             )
             plotted_performance = True
 
@@ -3640,36 +3669,33 @@ def plot_mean_vs_std(
 
         all_band_handles.extend(band_handles)
 
-        for ref_field, ref_mode in MEAN_STD_REFERENCES:
+        for ref in MEAN_STD_REFERENCES:
             mean_value = get_reference_value(
                 stats,
-                field=ref_field,
+                field=ref["field"],
                 space=space,
                 split=split,
                 channel=channel,
                 quantity="mean",
-                mode=ref_mode,
+                mode=ref["mode"],
             )
 
             std_value = get_reference_value(
                 stats,
-                field=ref_field,
+                field=ref["field"],
                 space=space,
                 split=split,
                 channel=channel,
                 quantity="std",
-                mode=ref_mode,
+                mode=ref["mode"],
             )
 
-            style = reference_style(
-                split,
-                ref_mode,
-            )
+            if not np.isfinite([mean_value, std_value]).all():
+                continue
 
-            label = reference_label(
-                ref_field,
-                ref_mode,
-            )
+            color = SPLIT_COLORS[split]
+
+            style = reference_style(split, ref)
 
             ax.axvline(
                 mean_value,
@@ -3686,25 +3712,25 @@ def plot_mean_vs_std(
             ax.scatter(
                 [mean_value],
                 [std_value],
-                marker="o",
-                s=PERFORMANCE_SCATTER_SIZE * 2,
-                edgecolors="black",
-                color=style["color"],
+                marker=ref["marker"],
+                s=ref["markersize"] ** 2,
+                edgecolors=ref["markeredgecolor"],
+                linewidths=ref["markeredgewidth"],
+                color=color,
+                alpha=ref["alpha"],
                 zorder=8,
             )
 
             reference_handles.append(
                 Line2D(
                     [], [],
-                    color=style["color"],
-                    linestyle=style["linestyle"],
-                    marker="o",
-                    markeredgecolor="black",
-                    markersize=5,
-                    linewidth=style["linewidth"],
-                    alpha=style["alpha"],
+                    **style,
+                    marker=ref["marker"],
+                    markersize=ref["markersize"],
+                    markeredgecolor=ref["markeredgecolor"],
+                    markeredgewidth=ref["markeredgewidth"],
                     label=(
-                        f"{split} {label}: "
+                        f"{split} {ref['label']}: "
                         f"mean={mean_value:.3f}, "
                         f"std={std_value:.3f}"
                     ),
