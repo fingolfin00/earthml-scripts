@@ -18,13 +18,11 @@ from earthml import (
     get_physical_anomaly_fields,
     get_normalized_dataset,
     get_normalized_fields,
-    select_leadtimes,
 )
 
 from earthml.plots import (
     safe_label,
     plot_field_map,
-    FieldModel,
     VARIABLE_UNITS,
 )
 
@@ -81,7 +79,19 @@ NORMALIZED_SOURCE: Literal[
     "saved",
     "reconstructed",
     "auto",
-] = "auto"
+] = "reconstructed"
+
+# Always compare the original and climatologically corrected forecasts
+# In normalized mode zero correction duplicates one of these
+# In physical member mode it may differ when the NN reconstructs from an ensemble mean
+PLOT_ZERO_CORRECTION_BASELINE = True
+PLOT_CLIMATOLOGICAL_DECOMPOSITION = True
+
+# Normalized input channels are not necessarily in target space.
+# Explicitly opt in only for comparable input/target channels.
+# Mapping: input channel -> target channel.
+NORMALIZED_SHARED_INPUT_CHANNELS: dict[int, int] = {}
+# NORMALIZED_SHARED_INPUT_CHANNELS = {0: 0}
 
 ALLOW_NORMALIZER_REFIT = True
 
@@ -101,20 +111,17 @@ PLOT_FIELDS: tuple[FieldName, ...] = (
     "input_squared_error",          # (baseline - an)^2
     "corrected_squared_error",      # (mlfc - an)^2
     "squared_error_improvement",    # (mlfc - an)^2 - (baseline - an)^2  (negative sign mean improvement)
-
-    # # Anomalies
-    # "input_anomaly",                # fc - fc_clim
-    # "target_anomaly",               # an - an_clim
-    # "corrected_anomaly",            # mlfc - mlfc_clim
 )
 
 AGGREGATED_FIELDS: tuple[AggFieldName, ...] = (
-    "mean_absolute_correction",
-    "mean_absolute_positive_correction",
-    "mean_absolute_negative_correction",
+    # "mean_absolute_correction",
+    # "mean_absolute_positive_correction",
+    # "mean_absolute_negative_correction",
 )
 
 PHYSICAL_ANOMALIES = False
+
+PHYSICAL_REALIZATION_MODE: Literal["member", "mean"] = "member"
 
 CLIM_TIME_RANGE: TimeRangeSplit | tuple[str, str] = "train"
 # CLIM_TIME_RANGE: TimeRangeSplit | tuple[str, str] = "train_val"
@@ -154,8 +161,8 @@ REGIONS = [
 
 FILTERS = dict(
     net_name="SmaAt_UNet",
-    target_mode="residual",
-    # loss_name="GeoMaskedMSELoss",
+    # target_mode="analysis",
+    loss_name="GeoMaskedMSELoss",
     # train_subsamples=264,
     # normalization_input_mean="sample",
     # normalization_input_std="sample",
@@ -167,6 +174,7 @@ FILTERS = dict(
 )
 
 # LEADTIMES: list[int] | None = [72]
+# LEADTIMES: list[int] | None = [6]
 LEADTIMES: list[int] | None = None # all experiment leadtimes
 
 # ----------------------------------------------------------
@@ -232,38 +240,45 @@ TICK_SIZE = None
 
 DPI = 300
 
-PLOT_SCALES: dict[str, dict[FieldName | AggFieldName, ColorScale]] = {
+SHARED_BASELINE_SCALES = True
+SHARED_FULL_FIELD_SCALES = True
+COLOR_SCALE_SCOPE: Literal["sample", "time", "global"] = "global"
+
+PLOT_SCALES: dict[
+    Literal["normalized", "physical"],
+    dict[FieldName | AggFieldName, ColorScale],
+] = {
     "normalized": {
-        "input": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "baseline": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "target": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "corrected": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "input_error": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "corrected_error": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "ideal_correction": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "correction": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "input_squared_error": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "corrected_squared_error": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "squared_error_improvement": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "mean_absolute_correction": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "mean_absolute_positive_correction": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "mean_absolute_negative_correction": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "input": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "baseline": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "target": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "corrected": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "input_error": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "corrected_error": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "ideal_correction": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "correction": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "input_squared_error": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "corrected_squared_error": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "squared_error_improvement": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "mean_absolute_correction": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "mean_absolute_positive_correction": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "mean_absolute_negative_correction": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
     },
     "physical": {
-        "input": dict(vmin=None, vmax=None, quantile=0.99, centered=False),
-        "baseline": dict(vmin=None, vmax=None, quantile=0.99, centered=False),
-        "target": dict(vmin=None, vmax=None, quantile=0.99, centered=False),
-        "corrected": dict(vmin=None, vmax=None, quantile=0.99, centered=False),
-        "input_error": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "corrected_error": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "ideal_correction": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "correction": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "input_squared_error": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "corrected_squared_error": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "squared_error_improvement": dict(vmin=None, vmax=None, quantile=0.99, centered=True),
-        "mean_absolute_correction": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "mean_absolute_positive_correction": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
-        "mean_absolute_negative_correction": dict(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "input": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=False),
+        "baseline": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=False),
+        "target": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=False),
+        "corrected": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=False),
+        "input_error": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "corrected_error": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "ideal_correction": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "correction": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "input_squared_error": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "corrected_squared_error": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "squared_error_improvement": ColorScale(vmin=None, vmax=None, quantile=0.99, centered=True),
+        "mean_absolute_correction": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "mean_absolute_positive_correction": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
+        "mean_absolute_negative_correction": ColorScale(vmin=0.0, vmax=None, quantile=0.99, centered=False),
     },
 }
 
@@ -274,6 +289,23 @@ PLOT_TITLE_STRFTIME = "%d.%m.%Y %H:%M"
 # ============================================================================
 
 def main() -> None:
+    common_fields: tuple[FieldName, ...] = (
+        "input",
+        "target",
+        "corrected",
+        "corrected_error",
+        "corrected_squared_error",
+    )
+
+    baseline_fields: tuple[FieldName, ...] = (
+        "baseline",
+        "input_error",
+        "ideal_correction",
+        "correction",
+        "input_squared_error",
+        "squared_error_improvement",
+    )
+
     settings = get_experiment_configs(
         EXPERIMENTS_ROOT,
         var_fc=set(VARIABLES),
@@ -312,28 +344,83 @@ def main() -> None:
                 f"leadtime={leadtime}"
             )
 
-            selected_samples = get_selected_samples(
+            sample_groups = get_selected_samples(
                 s=s,
                 normalized=NORMALIZED,
                 leadtime=leadtime,
             )
 
-            if not selected_samples:
+            if not any(sample_groups.values()):
                 continue
 
-            n_saved += plot_fields(
-                s=s,
+            # Common fields and baseline-dependent fields are separate groups
+            # Model-specific physical anomalies retain their original field selection
+            groups = {}
+            for name, samples in sample_groups.items():
+                if not samples:
+                    continue
+
+                if name == "physical":
+                    plot_names = PLOT_FIELDS
+
+                elif name == "common":
+                    plot_names = tuple(
+                        field
+                        for field in PLOT_FIELDS
+                        if field in common_fields
+                    )
+
+                elif name == "decomposition":
+                    plot_names = (
+                        "correction",
+                        "squared_error_improvement",
+                    )
+
+                else:
+                    plot_names = tuple(
+                        field
+                        for field in PLOT_FIELDS
+                        if field in baseline_fields
+                    )
+
+                groups[name] = (samples, plot_names)
+
+            shared_limits = collect_field_limits(
                 normalized=NORMALIZED,
-                leadtime=leadtime,
-                selected_samples=selected_samples,
+                groups=groups,
             )
 
-            n_saved += plot_aggregated(
-                s=s,
-                normalized=NORMALIZED,
-                leadtime=leadtime,
-                selected_samples=selected_samples,
-            )
+            for group, (samples, plot_names) in groups.items():
+                aliases = (
+                    {
+                        "correction": "climatological_correction",
+                        "squared_error_improvement": "climatological_improvement",
+                    }
+                    if group == "decomposition"
+                    else {}
+                )
+
+                n_saved += plot_fields(
+                    s=s,
+                    normalized=NORMALIZED,
+                    leadtime=leadtime,
+                    selected_samples=samples,
+                    group=group,
+                    plot_names=plot_names,
+                    shared_limits=shared_limits,
+                    aliases=aliases,
+                )
+
+                # Aggregate only corrections relative to a reference
+                # Common fields and decomposition have no aggregate products
+                if group not in {"common", "decomposition"}:
+                    n_saved += plot_aggregated(
+                        s=s,
+                        normalized=NORMALIZED,
+                        leadtime=leadtime,
+                        selected_samples=samples,
+                        group=group,
+                    )
 
     print(f"Done. Saved {n_saved} map(s).")
 
@@ -513,22 +600,22 @@ def _get_plot_limits(
 # Get selected fields
 # ============================================================================
 
+SelectedSample = tuple[int, pd.Timestamp, int, Fields]
+
 def get_selected_samples(
     s: Settings,
     normalized: bool,
     leadtime: int,
-) -> list[tuple[int, pd.Timestamp, int, Fields]]:
+) -> dict[str, list[SelectedSample]]:
     requested_times = (
         None if WANTED_TIMES is None
         else pd.DatetimeIndex(pd.to_datetime(WANTED_TIMES)).unique().sort_values()
     )
     if requested_times is not None and requested_times.empty:
-        return []
-
-    selected_samples: list[tuple[int, pd.Timestamp, int, Fields]] = []
+        return {}
 
     # ----------------------------------------------------------
-    # Normalized: select saved training/evaluation tensors only.
+    # Normalized: load once, then select each forecast reference
     # ----------------------------------------------------------
     if normalized:
         if INFERENCE_PERIOD is not None and TIME_SPLIT != "test":
@@ -544,6 +631,29 @@ def get_selected_samples(
             "full": ("train", "val", "test"),
         }[TIME_SPLIT]
 
+        baseline_groups = {
+            "vs_original": "baseline",
+            "vs_climatological": "baseline_climatological",
+        }
+        if PLOT_ZERO_CORRECTION_BASELINE:
+            baseline_groups["vs_zero_correction"] = "baseline_zero_correction"
+        else:
+            zero_group = (
+                "vs_climatological"
+                if s.target_mode in {
+                    "anomaly", "anomaly_residual", "anomaly_residual_realization",
+                }
+                else "vs_original"
+            )
+            print(f"Zero-correction baseline is represented by {zero_group}")
+
+        sample_groups: dict[str, list[SelectedSample]] = {
+            "common": [],
+            **{name: [] for name in baseline_groups},
+        }
+        if PLOT_CLIMATOLOGICAL_DECOMPOSITION:
+            sample_groups["decomposition"] = []
+
         for split in selected_splits:
             ds = get_normalized_dataset(
                 s=s,
@@ -557,9 +667,14 @@ def get_selected_samples(
             )
 
             if "neural_member" in ds.dims:
+                raise ValueError("Select NEURAL_MEMBER explicitly when plotting normalized neural ensemble fields")
+
+            missing = set(baseline_groups.values()) - set(ds.data_vars)
+            if missing:
                 raise ValueError(
-                    "Select NEURAL_MEMBER explicitly when "
-                    "plotting normalized neural ensemble fields"
+                    f"Missing baselines {sorted(missing)} for "
+                    f"{s.output_name}, split={split}. "
+                    "Use NORMALIZED_SOURCE='reconstructed' for older stores."
                 )
 
             available_times = pd.DatetimeIndex(ds.time.values)
@@ -585,26 +700,47 @@ def get_selected_samples(
                 time_index = int(available_times.get_loc(init_time))
 
                 for sample_within_init in sample_indices:
-                    fields = get_normalized_fields(
-                        ds=ds,
-                        init_time=pd.Timestamp(init_time),
-                        sample_within_init=sample_within_init,
-                        apply_masks=True,
-                    )
-
-                    selected_samples.append((
+                    key = (
                         time_index * n_per_init + sample_within_init,
                         pd.Timestamp(init_time),
                         sample_within_init,
-                        fields,
-                    ))
+                    )
 
-        return selected_samples
+                    references = {}
+                    for group, baseline_name in baseline_groups.items():
+                        fields = get_normalized_fields(
+                            ds=ds,
+                            init_time=pd.Timestamp(init_time),
+                            sample_within_init=sample_within_init,
+                            apply_masks=True,
+                            baseline=baseline_name,
+                        )
+                        references[group] = fields
+                        sample_groups[group].append((*key, fields))
+
+                    original = references["vs_original"]
+                    climatological = references["vs_climatological"]
+
+                    sample_groups["common"].append((*key, original))
+
+                    if PLOT_CLIMATOLOGICAL_DECOMPOSITION:
+                        # Treat the climatologically corrected forecast as the corrected field, relative to the original forecast
+                        # Reuse Fields.correction and squared_error_improvement
+                        clim_fields = Fields(
+                            input=original.input,
+                            target=original.target,
+                            baseline=original.reference_baseline,
+                            corrected=climatological.reference_baseline,
+                        )
+                        sample_groups["decomposition"].append(
+                            (*key, clim_fields)
+                        )
+
+        return sample_groups
 
     # ----------------------------------------------------------
-    # Physical: preserve original forecast/analysis/MLFC behavior
+    # Physical: original and climatological baselines
     # ----------------------------------------------------------
-
     physical_fields = get_physical_fields(
         s=s,
         time_range=TIME_SPLIT,
@@ -618,15 +754,23 @@ def get_selected_samples(
         build_analysis=BUILD_ANALYSIS,
     )
 
+    if PHYSICAL_REALIZATION_MODE not in {"member", "mean"}:
+        raise ValueError(f"Invalid {PHYSICAL_REALIZATION_MODE=}")
+
     time_dim = physical_fields.input.earthml.guessed_dims.time
-    if time_dim is None:
-        raise ValueError("Could not determine physical initialization-time dimension")
+    leadtime_dim = physical_fields.input.earthml.guessed_dims.leadtime
+    if time_dim is None or leadtime_dim is None:
+        raise ValueError("Could not determine physical time/leadtime dimensions")
 
     available_times = pd.DatetimeIndex(physical_fields.input[time_dim].values)
+    if available_times.empty:
+        return {}
+
     if requested_times is None:
         requested_times = available_times.unique().sort_values()
 
     if PHYSICAL_ANOMALIES:
+        # Preserve the existing model-specific anomaly diagnostic.
         physical_fields = get_physical_anomaly_fields(
             s=s,
             fields=physical_fields,
@@ -637,143 +781,311 @@ def get_selected_samples(
             recalculate_climatology=False,
             build_analysis=BUILD_ANALYSIS,
         )
+        sample_groups = {"physical": []}
+        climatological = None
+        zero_reference = None
+    else:
+        # Lazy import: normalized plots do not require the new helper.
+        from earthml.base.fields import get_physical_climatological_baseline
 
-    leadtime_dim = physical_fields.input.earthml.guessed_dims.leadtime
-    if leadtime_dim is None:
-        raise ValueError("Could not determine physical leadtime dimension")
+        climatological = get_physical_climatological_baseline(
+            s=s,
+            fields=physical_fields,
+            clim_time_range=CLIM_TIME_RANGE,
+            clim_period=CLIM_PERIOD,
+            clim_rolling_window=CLIM_ROLLING_WINDOW,
+            interpolate=INTERPOLATE,
+            recalculate_climatology=False,
+            build_analysis=BUILD_ANALYSIS,
+        )
+        sample_groups = {
+            "common": [],
+            "vs_original": [],
+            "vs_climatological": [],
+        }
+        if PLOT_CLIMATOLOGICAL_DECOMPOSITION:
+            sample_groups["decomposition"] = []
+
+        zero_reference = None
+        if PLOT_ZERO_CORRECTION_BASELINE:
+            anomaly_mode = s.target_mode in {
+                "anomaly", "anomaly_residual", "anomaly_residual_realization",
+            }
+            if anomaly_mode and (
+                CLIM_TIME_RANGE != "train"
+                or CLIM_PERIOD != s.clim_period
+                or CLIM_ROLLING_WINDOW is not None
+            ):
+                raise ValueError(
+                    "Physical zero-correction in anomaly modes requires "
+                    "the training climatology: CLIM_TIME_RANGE='train', "
+                    "CLIM_PERIOD=s.clim_period, CLIM_ROLLING_WINDOW=None."
+                )
+
+            zero_reference = (
+                climatological if anomaly_mode else physical_fields.input
+            )
+            # Deterministic residual targets reconstruct around the ensemble
+            # mean even when the network predicts from individual members.
+            if (
+                s.target_mode in {"residual", "anomaly_residual"}
+                or s.input_realization_avg
+                or (
+                    physical_fields.corrected is not None
+                    and physical_fields.corrected.sizes.get("realization", 1) == 1
+                )
+            ) and "realization" in zero_reference.dims:
+                zero_reference = zero_reference.mean(
+                    "realization", skipna=True, keep_attrs=True,
+                )
+            sample_groups["vs_zero_correction"] = []
 
     realization_dim = "realization"
+    n_per_init = int(physical_fields.input.sizes.get(realization_dim, 1))
 
-    n_per_init = int(
-        physical_fields.input.sizes.get(realization_dim, 1)
-    )
-
-    if SAMPLE_WITHIN_INIT is not None and not (
-        0 <= SAMPLE_WITHIN_INIT < n_per_init
-    ):
-        raise ValueError(
-            f"SAMPLE_WITHIN_INIT={SAMPLE_WITHIN_INIT} outside "
-            f"[0, {n_per_init - 1}]"
+    if PHYSICAL_REALIZATION_MODE == "mean":
+        # SAMPLE_WITHIN_INIT is deliberately ignored in ensemble-mean mode.
+        sample_indices = (0,)
+        print("Physical realization mode: ensemble mean")
+    else:
+        if SAMPLE_WITHIN_INIT is not None and not (
+            0 <= SAMPLE_WITHIN_INIT < n_per_init
+        ):
+            raise ValueError(
+                f"SAMPLE_WITHIN_INIT={SAMPLE_WITHIN_INIT} outside "
+                f"[0, {n_per_init - 1}]"
+            )
+        sample_indices = (
+            range(n_per_init) if SAMPLE_WITHIN_INIT is None
+            else (SAMPLE_WITHIN_INIT,)
         )
+        if (
+            n_per_init > 1
+            and physical_fields.corrected is not None
+            and physical_fields.corrected.sizes.get(realization_dim, 1) == 1
+        ):
+            print(
+                "WARNING: comparing individual forecast members with a "
+                "deterministic MLFC. Use PHYSICAL_REALIZATION_MODE='mean' "
+                "for ensemble-mean skill comparisons."
+            )
 
-    sample_indices = (
-        range(n_per_init)
-        if SAMPLE_WITHIN_INIT is None
-        else (SAMPLE_WITHIN_INIT,)
-    )
+    def select_physical(
+        da: xr.DataArray | None,
+        init_time: pd.Timestamp,
+        sample_within_init: int,
+    ) -> xr.DataArray | None:
+        if da is None:
+            return None
+
+        if "neural_member" in da.dims:
+            if NEURAL_MEMBER is None:
+                raise ValueError("Select NEURAL_MEMBER explicitly for physical fields")
+            da = da.sel(neural_member=NEURAL_MEMBER, drop=True)
+
+        # Select by coordinates, not by offsets into potentially different time axes.
+        indexers = {
+            dim: value
+            for dim, value in ((time_dim, init_time), (leadtime_dim, leadtime))
+            if dim in da.dims
+        }
+        da = da.sel(indexers, drop=True)
+
+        if realization_dim in da.dims:
+            if PHYSICAL_REALIZATION_MODE == "mean":
+                da = da.mean(realization_dim, skipna=True, keep_attrs=True)
+            elif da.sizes[realization_dim] == 1:
+                da = da.isel({realization_dim: 0}, drop=True)
+            elif realization_dim in physical_fields.input.dims:
+                member = physical_fields.input[realization_dim].values[sample_within_init]
+                da = da.sel({realization_dim: member}, drop=True)
+            else:
+                raise ValueError("Cannot match forecast and corrected realization coordinates")
+        return da
 
     for init_time in requested_times:
         matching = np.flatnonzero(available_times == init_time)
-
         if len(matching) == 0:
             print(f"WARNING: physical fields unavailable for {init_time}")
             continue
-
         time_index = int(matching[0])
 
+        # Skip missing predictions/analysis rather than pairing different dates.
+        if any(
+            da is not None and time_dim in da.dims
+            and init_time not in pd.DatetimeIndex(da[time_dim].values)
+            for da in (physical_fields.target, physical_fields.corrected)
+        ):
+            print(f"WARNING: target or corrected field unavailable for {init_time}")
+            continue
+
         for sample_within_init in sample_indices:
-            fields = physical_fields.isel(
-                **{time_dim: time_index, leadtime_dim: 0}
-            )
-
-            # Select the same realization wherever it exists.
-            fields = Fields(
-                input=fields.input.isel(
-                    {realization_dim: sample_within_init},
-                    drop=True,
-                ) if realization_dim in fields.input.dims else fields.input,
-
-                target=fields.target.isel(
-                    {realization_dim: sample_within_init},
-                    drop=True,
-                ) if realization_dim in fields.target.dims else fields.target,
-
-                corrected=(
-                    fields.corrected.isel(
-                        {realization_dim: sample_within_init},
-                        drop=True,
-                    )
-                    if realization_dim in fields.corrected.dims
-                    else fields.corrected
-                ) if fields.corrected is not None else None,
-            )
-
-            if not PHYSICAL_ANOMALIES:
-                fields = Fields(
-                    input=_convert_kelvin_to_celsius(
-                        fields.input, var=s.var_fc
-                    ),
-                    target=_convert_kelvin_to_celsius(
-                        fields.target, var=s.var_an
-                    ),
-                    corrected=(
-                        _convert_kelvin_to_celsius(
-                            fields.corrected, var=s.var_fc
-                        )
-                        if fields.corrected is not None else None
-                    ),
-                )
-
-            selected_samples.append((
-                time_index * n_per_init + sample_within_init,
+            key = (
+                time_index * (1 if PHYSICAL_REALIZATION_MODE == "mean" else n_per_init)
+                + sample_within_init,
                 pd.Timestamp(init_time),
                 sample_within_init,
-                fields,
-            ))
+            )
+            fc = select_physical(physical_fields.input, init_time, sample_within_init)
+            an = select_physical(physical_fields.target, init_time, sample_within_init)
+            mlfc = select_physical(physical_fields.corrected, init_time, sample_within_init)
 
-    return selected_samples
+            if PHYSICAL_ANOMALIES:
+                sample_groups["physical"].append((*key, Fields(
+                    input=fc, target=an, corrected=mlfc,
+                )))
+                continue
+
+            clim = select_physical(climatological, init_time, sample_within_init)
+            zero = select_physical(zero_reference, init_time, sample_within_init)
+
+            # Convert absolute temperatures before forming differences.
+            fc = _convert_kelvin_to_celsius(fc, var=s.var_fc)
+            an = _convert_kelvin_to_celsius(an, var=s.var_an)
+            clim = _convert_kelvin_to_celsius(clim, var=s.var_fc)
+            if mlfc is not None:
+                mlfc = _convert_kelvin_to_celsius(mlfc, var=s.var_fc)
+            if zero is not None:
+                zero = _convert_kelvin_to_celsius(zero, var=s.var_fc)
+
+            # Require the same grid and evaluate all references on common support.
+            arrays = {"fc": fc, "an": an, "clim": clim}
+            if mlfc is not None:
+                arrays["mlfc"] = mlfc
+            if zero is not None:
+                arrays["zero"] = zero
+            for name, da in arrays.items():
+                if set(da.dims) != set(fc.dims):
+                    raise ValueError(
+                        f"Physical {name} dimensions {da.dims} differ "
+                        f"from forecast dimensions {fc.dims}"
+                    )
+            arrays = dict(zip(
+                arrays,
+                xr.align(*arrays.values(), join="exact"),
+                strict=True,
+            ))
+            valid = np.isfinite(arrays["fc"])
+            for da in arrays.values():
+                valid = valid & np.isfinite(da)
+            arrays = {name: da.where(valid) for name, da in arrays.items()}
+            fc, an, clim = arrays["fc"], arrays["an"], arrays["clim"]
+            mlfc, zero = arrays.get("mlfc"), arrays.get("zero")
+
+            original = Fields(input=fc, target=an, corrected=mlfc, baseline=fc)
+            clim_fields = Fields(input=fc, target=an, corrected=mlfc, baseline=clim)
+            sample_groups["common"].append((*key, original))
+            sample_groups["vs_original"].append((*key, original))
+            sample_groups["vs_climatological"].append((*key, clim_fields))
+
+            if PLOT_ZERO_CORRECTION_BASELINE:
+                sample_groups["vs_zero_correction"].append((*key, Fields(
+                    input=fc, target=an, corrected=mlfc, baseline=zero,
+                )))
+
+            if PLOT_CLIMATOLOGICAL_DECOMPOSITION:
+                sample_groups["decomposition"].append((*key, Fields(
+                    input=fc, target=an, corrected=clim, baseline=fc,
+                )))
+
+    return sample_groups
 
 
 # ==========================================================
 # Plot selected fields for one leadtime
 # ==========================================================
 
+FieldLimitKey = tuple[str, FieldName, int, pd.Timestamp | None, int | None]
+
+
+def _field_limit_key(
+    normalized: bool,
+    group: str,
+    field_name: FieldName,
+    channel: int,
+    init_time: pd.Timestamp,
+    sample_within_init: int,
+) -> FieldLimitKey:
+    """Identify the fields and samples that share one color scale."""
+    scale_group = "" if SHARED_BASELINE_SCALES else group
+    scale_field = field_name
+    scale_channel = channel
+
+    if SHARED_FULL_FIELD_SCALES:
+        if field_name in {"baseline", "target", "corrected"}:
+            scale_group = ""
+            scale_field = "target"
+
+        elif field_name == "input":
+            if not normalized:
+                scale_group = ""
+                scale_field = "target"
+            elif channel in NORMALIZED_SHARED_INPUT_CHANNELS:
+                scale_group = ""
+                scale_field = "target"
+                scale_channel = NORMALIZED_SHARED_INPUT_CHANNELS[channel]
+
+    if COLOR_SCALE_SCOPE == "global":
+        return scale_group, scale_field, scale_channel, None, None
+    if COLOR_SCALE_SCOPE == "time":
+        return scale_group, scale_field, scale_channel, init_time, None
+    if COLOR_SCALE_SCOPE == "sample":
+        return scale_group, scale_field, scale_channel, init_time, sample_within_init
+
+    raise ValueError(f"Invalid {COLOR_SCALE_SCOPE=}")
+
+
+def collect_field_limits(
+    normalized: bool,
+    groups: dict[str, tuple[list[SelectedSample], tuple[FieldName, ...]]],
+) -> dict[FieldLimitKey, tuple[float, float]]:
+    """Pool values according to the configured field and temporal scope."""
+    field_arrays: dict[FieldLimitKey, list[xr.DataArray]] = {}
+
+    for group, (samples, plot_names) in groups.items():
+        for field_name in plot_names:
+            for _, init_time, sample_within_init, fields in samples:
+                field = fields.get(field_name)
+                if field is None:
+                    continue
+
+                for channel, channel_field in _select_plot_channels(
+                    field, field_name,
+                ).items():
+                    key = _field_limit_key(
+                        normalized, group, field_name, channel,
+                        init_time, sample_within_init,
+                    )
+                    field_arrays.setdefault(key, []).append(
+                        subset_spatially(channel_field)
+                    )
+
+    scales = PLOT_SCALES["normalized" if normalized else "physical"]
+    return {
+        key: _get_plot_limits(arrays, scale=scales[key[1]])
+        for key, arrays in field_arrays.items()
+    }
+
+
 def plot_fields(
     s: Settings,
     normalized: bool,
     leadtime: int,
-    selected_samples: list[tuple[int, pd.Timestamp, int, Fields]],
+    selected_samples: list[SelectedSample],
+    group: str,
+    plot_names: tuple[FieldName, ...],
+    shared_limits: dict[FieldLimitKey, tuple[float, float]],
+    aliases: dict[str, str] | None = None,
 ) -> int:
-    field_limits: dict[
-        tuple[FieldName, int],
-        tuple[float, float],
-    ] = {}
+    field_limits = shared_limits
+    aliases = aliases or {}
 
     space = (
         f"normalized_{NORMALIZED_SOURCE}"
         if normalized
-        else "physical_anomaly" if PHYSICAL_ANOMALIES
-        else "physical"
+        else f"physical_anomaly_{PHYSICAL_REALIZATION_MODE}" if PHYSICAL_ANOMALIES
+        else f"physical_{PHYSICAL_REALIZATION_MODE}"
     )
-
-    for field_name in PLOT_FIELDS:
-        scale = PLOT_SCALES[
-            "normalized" if normalized else "physical"
-        ][field_name]
-
-        channel_arrays: dict[int, list[xr.DataArray]] = {}
-
-        # Collect fields across all samples, grouped by channel
-        for _, _, _, fields in selected_samples:
-            field = fields.get(field_name)
-
-            if field is None:
-                continue
-
-            for channel, channel_field in _select_plot_channels(
-                field,
-                field_name,
-            ).items():
-                channel_arrays.setdefault(channel, []).append(
-                    subset_spatially(channel_field)
-                )
-
-        # Calculate common limits across samples for each channel
-        for channel, arrays in channel_arrays.items():
-            field_limits[field_name, channel] = _get_plot_limits(
-                arrays,
-                scale=scale,
-            )
 
     saved = 0
 
@@ -786,6 +1098,8 @@ def plot_fields(
         / space
         / f"leadtime_{leadtime}"
     )
+    if group != "physical":
+        output_dir = output_dir / group
 
     for (
         sample_index,
@@ -797,7 +1111,7 @@ def plot_fields(
         time_label = init_time.strftime("%Y%m%dT%H%M")
         time_title = init_time.strftime(PLOT_TITLE_STRFTIME)
 
-        for field_name in PLOT_FIELDS:
+        for field_name in plot_names:
             field = fields.get(field_name)
 
             if field is None:
@@ -813,10 +1127,8 @@ def plot_fields(
                 # Output path
                 # --------------------------------------------------
 
-                output_field_dir = (
-                    output_dir
-                    / field_name
-                )
+                output_name = aliases.get(field_name, field_name)
+                output_field_dir = output_dir / output_name
 
                 output_field_dir.mkdir(
                     parents=True,
@@ -840,7 +1152,13 @@ def plot_fields(
                 # --------------------------------------------------
 
                 title = (
-                    f"{field_name.replace('_', ' ').title()}\n"
+                    f"{output_name.replace('_', ' ').title()}"
+                    + (
+                        f" ({group.replace('_', ' ')})"
+                        if group.startswith("vs_")
+                        else ""
+                    )
+                    + "\n"
                     f"Channel: {channel} · "
                     f"Init: {time_title} · "
                     f"Leadtime: {leadtime} {s.leadtime_unit}"
@@ -859,11 +1177,15 @@ def plot_fields(
                 # Plot
                 # --------------------------------------------------
 
+                scale_key = _field_limit_key(
+                    normalized, group, field_name, channel,
+                    init_time, sample_within_init,
+                )
                 scale = PLOT_SCALES[
                     "normalized" if normalized else "physical"
-                ][field_name]
+                ][scale_key[1]]
 
-                vmin, vmax = field_limits[field_name, channel]
+                vmin, vmax = field_limits[scale_key]
 
                 plot_field_map(
                     channel_field,
@@ -900,7 +1222,8 @@ def plot_aggregated(
     s: Settings,
     normalized: bool,
     leadtime: int,
-    selected_samples: list[tuple[int, pd.Timestamp, int, Fields]],
+    selected_samples: list[SelectedSample],
+    group: str,
 ) -> int:
     if not selected_samples:
         return 0
@@ -917,8 +1240,8 @@ def plot_aggregated(
     space = (
         f"normalized_{NORMALIZED_SOURCE}"
         if normalized
-        else "physical_anomaly" if PHYSICAL_ANOMALIES
-        else "physical"
+        else f"physical_anomaly_{PHYSICAL_REALIZATION_MODE}" if PHYSICAL_ANOMALIES
+        else f"physical_{PHYSICAL_REALIZATION_MODE}"
     )
 
     init_times = [
@@ -937,9 +1260,10 @@ def plot_aggregated(
         / "fields"
         / space
         / f"leadtime_{leadtime}"
-        / "aggregated"
-        / f"{first_init}_{last_init}"
     )
+    if group != "physical":
+        output_dir = output_dir / group
+    output_dir = output_dir / "aggregated" / f"{first_init}_{last_init}"
 
     saved = 0
 
@@ -993,7 +1317,12 @@ def plot_aggregated(
             # --------------------------------------------------
 
             title = (
-                f"{field_name.replace('_', ' ').title()}\n"
+                f"{field_name.replace('_', ' ').title()}"
+                + (
+                    f" ({group.replace('_', ' ')})"
+                    if group.startswith("vs_") else ""
+                )
+                + "\n"
                 f"Channel: {channel} · "
                 f"Leadtime: {leadtime} {s.leadtime_unit} · "
                 f"Samples: {len(samples)}"
