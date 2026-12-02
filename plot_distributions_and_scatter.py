@@ -23,6 +23,7 @@ from tqdm.auto import tqdm
 
 from earthml import (
     Settings,
+    LeadtimeUnit,
     ClimPeriod,
     FieldName,
     Fields,
@@ -31,6 +32,10 @@ from earthml import (
     get_normalized_dataset,
     get_normalized_fields,
     select_leadtimes,
+    calculate_save_and_subset_climatologies,
+    select_time_range,
+    clim_group_dims,
+    get_valid_spatial_range,
 )
 
 from earthml.metrics import (
@@ -130,6 +135,18 @@ PAIRWISE_METRICS = {
     "projection",
     "orthogonal_rms",
     "mean_product",
+}
+
+ANOMALY_PERFORMANCE_METRICS = {
+    "bias_anom",
+    "mae_anom",
+    "mse_anom",
+    "rmse_anom",
+    "nmse_anom",
+    "nrmse_anom",
+    "r2_anom",
+    "scc_anom",
+    "grad_rmse_anom",
 }
 
 # ============================================================================
@@ -360,37 +377,37 @@ DISTRIBUTION_FIT_LINESTYLE = "--"
 # ----------------------------------------------------------------------------
 
 DISTRIBUTION_REFERENCES: list[DistributionReferenceSpec] = [
-    DistributionReferenceSpec(
-        field="target",
-        mode="sample_mean",
-        quantities=(
-            "mean",
-            "std",
-            # "skewness",
-            # "excess_kurtosis",
-        ),
-        linestyle="--",
-        linewidth=1.0,
-        alpha=0.8,
-        label="target centroid",
-    ),
+    # DistributionReferenceSpec(
+    #     field="target",
+    #     mode="sample_mean",
+    #     quantities=(
+    #         "mean",
+    #         "std",
+    #         # "skewness",
+    #         # "excess_kurtosis",
+    #     ),
+    #     linestyle="--",
+    #     linewidth=1.0,
+    #     alpha=0.8,
+    #     label="target centroid",
+    # ),
 ]
 
 DISTRIBUTION_REFERENCE_BANDS: list[DistributionReferenceBandSpec] = [
-    DistributionReferenceBandSpec(
-        field="target",
-        lower_mode="q25",
-        upper_mode="q75",
-        quantities=(
-            "mean",
-            "std",
-            # "skewness",
-            # "excess_kurtosis",
-        ),
-        alpha=0.12,
-        linewidth=0.8,
-        label="target interquartile range",
-    ),
+    # DistributionReferenceBandSpec(
+    #     field="target",
+    #     lower_mode="q25",
+    #     upper_mode="q75",
+    #     quantities=(
+    #         "mean",
+    #         "std",
+    #         # "skewness",
+    #         # "excess_kurtosis",
+    #     ),
+    #     alpha=0.12,
+    #     linewidth=0.8,
+    #     label="target interquartile range",
+    # ),
 ]
 
 MEAN_STD_REFERENCES: list[MeanStdReferenceSpec] = [
@@ -440,14 +457,18 @@ MEAN_STD_REFERENCE_BANDS: list[ReferenceBandSpec] = [
 COLOR_BY_PERFORMANCE = True
 PERFORMANCE_SPLIT: Literal["train", "val", "test"] = "test"
 
-PERFORMANCE_METRIC = "rmse"
+PERFORMANCE_METRIC = "rmse_anom" # seasonal
+# PERFORMANCE_METRIC = "rmse"
+
 PERFORMANCE_METRICS_NORMALIZED = False
 
 # match: evaluate the same member(s) or ensemble mean as the plotted fields.
 # mean: color plotted samples by ensemble-mean performance instead.
 # The default preserves the previous physical ensemble-mean performance setting.
 PERFORMANCE_REALIZATION_MODE: Literal["match", "mean"] = "match"
-PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
+
+PERFORMANCE_BASELINE: BaselineName = "baseline" # seasonal
+# PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
 
 PERFORMANCE_IMPROVEMENT_UNIT: ImprovementUnit = "Δ"
 PERFORMANCE_REFERENCE_TIME_PERIOD: PeriodReference = "init"
@@ -1025,6 +1046,82 @@ def build_fields(fields: Fields) -> dict[str, xr.DataArray]:
     return result
 
 
+def select_performance_climatologies(
+    s: Settings,
+    climatologies: tuple[xr.Dataset, xr.Dataset, xr.Dataset],
+    physical: Fields,
+    metric_fields: tuple[xr.Dataset, xr.Dataset, xr.Dataset],
+    sample_id: int,
+    mode: RealizationMode,
+    realization_order: np.ndarray | None = None,
+) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset]:
+    """Match climatologies to the exact physical sample and evaluation grid."""
+    if physical.corrected is None:
+        raise ValueError("MLFC dataset is required")
+
+    label = None
+    if mode != "mean" and "realization" in physical.input.dims:
+        order = (physical.input["realization"].values
+                 if realization_order is None else realization_order)
+        label = order[sample_id]
+
+    selected = []
+    for ds, name, raw, metric_ds in zip(
+        climatologies,
+        (s.var_file_fc, s.var_file_an, s.var_file_fc),
+        (physical.input, physical.target, physical.corrected),
+        metric_fields,
+        strict=True,
+    ):
+        da = ds[name]
+        if "neural_member" in da.dims:
+            if NEURAL_MEMBER is None:
+                raise ValueError("Select NEURAL_MEMBER for anomaly performance")
+            da = da.sel(neural_member=NEURAL_MEMBER, drop=True)
+
+        dim = "realization"
+        if dim in da.dims:
+            if mode == "mean":
+                if dim in raw.dims:
+                    da = da.sel({dim: raw[dim].values})
+                elif da.sizes[dim] != 1:
+                    raise ValueError("Deterministic field has an ensemble climatology")
+                da = da.mean(dim, skipna=True, keep_attrs=True)
+            elif raw.sizes.get(dim, 1) > 1:
+                if label is None:
+                    raise ValueError("Missing physical realization label")
+                da = da.sel({dim: label}, drop=True)
+            elif da.sizes[dim] == 1:
+                if dim in raw.dims:
+                    da = da.sel({dim: raw[dim].values[0]}, drop=True)
+                else:
+                    da = da.isel({dim: 0}, drop=True)
+            else:
+                raise ValueError("Deterministic field has an ensemble climatology")
+        elif raw.sizes.get(dim, 1) > 1:
+            raise ValueError("Missing realization dimension in ensemble climatology")
+
+        field = metric_ds[s.var_fc]
+        spatial_dims = (
+            field.earthml.guessed_dims.latitude,
+            field.earthml.guessed_dims.longitude,
+        )
+        grid_dims = (*spatial_dims, "leadtime")
+        da = da.sel({d: field[d].values for d in grid_dims})
+
+        # No accidental time or ensemble broadcasting in the metric library
+        expected = set(grid_dims) | set(clim_group_dims(CLIM_PERIOD))
+        if set(da.dims) != expected:
+            raise ValueError(f"Unexpected climatology dimensions: {da.dims}; expected {expected}")
+        selected.append(da)
+
+    # Use common climatology coverage for both performance comparisons
+    b, y, p = xr.align(*selected, join="exact")
+    valid = np.isfinite(b) & np.isfinite(y) & np.isfinite(p)
+
+    return tuple(da.where(valid).rename(s.var_fc).to_dataset() for da in (b, y, p))
+
+
 def get_metric_improvement_timeseries(
     s: Settings,
     baseline: xr.Dataset,
@@ -1034,17 +1131,19 @@ def get_metric_improvement_timeseries(
     metric: str,
     improvement_unit: ImprovementUnit = PERFORMANCE_IMPROVEMENT_UNIT,
     period_reference: PeriodReference = PERFORMANCE_REFERENCE_TIME_PERIOD,
-
+    *,
+    baseline_clim: xr.Dataset | None = None,
+    target_clim: xr.Dataset | None = None,
+    corrected_clim: xr.Dataset | None = None,
 ) -> pd.DataFrame:
     """
     Calculate baseline -> corrected metric improvement for every initialization.
     Positive improvement always means MLFC is better.
     """
-    clim_period = (
-        s.clim_period
-        if isinstance(s.clim_period, ClimPeriod)
-        else ClimPeriod(s.clim_period)
-    )
+    uses_anomalies = metric in ANOMALY_PERFORMANCE_METRICS
+    if uses_anomalies and any(c is None for c in (baseline_clim, target_clim, corrected_clim)):
+        raise ValueError(f"Climatologies are required for metric={metric!r}")
+    clim_period = CLIM_PERIOD if uses_anomalies else ClimPeriod(s.clim_period)
 
     # ------------------------------------------------------------
     # Baseline forecast metric
@@ -1059,8 +1158,8 @@ def get_metric_improvement_timeseries(
         metric_kind="timeseries",
         leadtime_agg="single",
         realization_agg=True,
-        an_clim=None,
-        fc_clim=None,
+        an_clim=target_clim,
+        fc_clim=baseline_clim,
         orography_path=None,
         metrics=[metric],
         leadtime_windows=s.seasonal_leadtime_windows,
@@ -1087,8 +1186,8 @@ def get_metric_improvement_timeseries(
         metric_kind="timeseries",
         leadtime_agg="single",
         realization_agg=True,
-        an_clim=None,
-        fc_clim=None,
+        an_clim=target_clim,
+        fc_clim=corrected_clim,
         orography_path=None,
         metrics=[metric],
         leadtime_windows=s.seasonal_leadtime_windows,
@@ -1323,9 +1422,13 @@ def get_leadtime_stats(
 
                         def get_clim(period, time_range, rolling_window):
                             return get_physical_climatological_baseline(
-                                s=s, fields=raw_physical, clim_time_range=time_range,
-                                clim_period=period, clim_rolling_window=rolling_window,
-                                interpolate=INTERPOLATE_ANALYSIS, build_analysis=BUILD_ANALYSIS,
+                                s=s,
+                                fields=raw_physical,
+                                clim_time_range=time_range,
+                                clim_period=period,
+                                clim_rolling_window=rolling_window,
+                                interpolate=INTERPOLATE_ANALYSIS,
+                                build_analysis=BUILD_ANALYSIS,
                                 recalculate_climatology=False,
                             )
 
@@ -1340,42 +1443,62 @@ def get_leadtime_stats(
 
             if subset is not None and raw_physical is not None and need_performance and performance_mode != "mean":
                 subset, realization_order = match_normalized_physical_samples(
-                    subset, raw_physical, normalized_primary=NORMALIZED_DISTRIBUTION,
+                    ds=subset,
+                    physical=raw_physical,
+                    normalized_primary=NORMALIZED_DISTRIBUTION,
                 )
 
-            def fields_for_baseline(normalized: bool, baseline: BaselineName, mode: RealizationMode) -> Fields:
+            def fields_for_baseline(
+                normalized: bool,
+                baseline: BaselineName,
+                mode: RealizationMode,
+            ) -> Fields:
                 if normalized:
                     if subset is None:
                         raise ValueError("Normalized dataset was not loaded")
-                    return select_normalized_fields(subset, baseline, mode)
+
+                    return select_normalized_fields(
+                        ds=subset,
+                        baseline=baseline,
+                        mode=mode,
+                    )
+
                 if raw_physical is None:
                     raise ValueError("Physical fields were not loaded")
+
                 selected = select_physical_fields(
-                    s, raw_physical, baseline, climatological, training_climatological,
-                    mode, realization_order=realization_order,
-                )
-                return map_evaluation_fields(
-                    selected,
-                    lambda da: subset_diagnostic_dataset_region(da, LAT_RANGE, LON_RANGE),
+                    s=s,
+                    fields=raw_physical,
+                    baseline=baseline,
+                    climatological=climatological,
+                    training_climatological=training_climatological,
+                    mode=mode,
+                    realization_order=realization_order,
                 )
 
-            selected = fields_for_baseline(NORMALIZED_DISTRIBUTION, DISTRIBUTION_BASELINE, data_mode)
+                return map_evaluation_fields(
+                    fields=selected,
+                    transform=lambda da: subset_diagnostic_dataset_region(da, LAT_RANGE, LON_RANGE),
+                )
+
+            selected = fields_for_baseline(
+                NORMALIZED_DISTRIBUTION,
+                DISTRIBUTION_BASELINE,
+                data_mode,
+            )
+
             fields = build_fields(selected)
             if not fields:
                 raise ValueError("No diagnostic or distribution fields selected")
 
             sample_ids = [int(i) for i in selected.input[SAMPLE_DIM].values]
-            primary_ids = (
-                [_resolve_member_position(len(sample_ids))] if all_background else sample_ids
-            )
+            primary_ids = [_resolve_member_position(len(sample_ids))] if all_background else sample_ids
 
             with timing(f"{s.var_fc}/{leadtime}/{split} all field statistics"):
                 stats = collect_field_stats(fields=fields, space=space, split=split, leadtime=leadtime)
             stats["background_only"] = ~stats[SAMPLE_DIM].isin(primary_ids)
 
-            # Metrics library still receives one map per initialization. Only
-            # the outer orchestration loops over members; no realization
-            # reduction can silently turn all-member performance into a mean.
+            # Metrics library still receives one map per initialization
             metric_df = None
             if need_performance:
                 performance_fields = (
@@ -1384,32 +1507,83 @@ def get_leadtime_stats(
                     and data_mode == performance_mode
                     else fields_for_baseline(PERFORMANCE_METRICS_NORMALIZED, PERFORMANCE_BASELINE, performance_mode)
                 )
+
                 performance_ids = [int(i) for i in performance_fields.input[SAMPLE_DIM].values]
                 if performance_mode != "mean" and performance_ids != primary_ids:
                     raise ValueError("Diagnostic and performance sample identifiers differ")
+
+                performance_climatologies = None
+                if PERFORMANCE_METRIC in ANOMALY_PERFORMANCE_METRICS:
+                    valid_lat_range, valid_lon_range = get_valid_spatial_range(s)
+
+                    fc_clim, an_clim, mlfc_clim = (
+                        calculate_save_and_subset_climatologies(
+                            s,
+                            leadtime_units=LeadtimeUnit(s.leadtime_unit),
+                            force=False,
+                            clim_period=CLIM_PERIOD,
+                            rolling_window=CLIM_ROLLING_WINDOW,
+                            lat_range=valid_lat_range,
+                            lon_range=valid_lon_range,
+                            time_range=select_time_range(s, CLIM_TIME_RANGE),
+                            interpolate=INTERPOLATE_ANALYSIS,
+                            build_analysis=BUILD_ANALYSIS,
+                            include_mlfc=True,
+                        )
+                    )
+
+                    if mlfc_clim is None:
+                        raise ValueError("MLFC climatology is required for anomaly metrics")
+
+                    performance_climatologies = (fc_clim, an_clim, mlfc_clim)
+
                 metric_frames = []
                 with timing(f"{s.var_fc}/{leadtime}/{split} performance metrics"):
                     for sample_id in performance_ids:
                         print(f"Calculating {PERFORMANCE_METRIC} improvement: sample={sample_id}", flush=True)
+
                         single = map_evaluation_fields(
                             performance_fields,
                             lambda da: da.sel({SAMPLE_DIM: sample_id}, drop=True),
                         )
+
                         metric_fc, metric_an, metric_mlfc = metric_datasets(s, single, leadtime)
+                        baseline_clim = target_clim = corrected_clim = None
+                        if performance_climatologies is not None:
+                            if raw_physical is None:
+                                raise ValueError("Physical fields required for anomaly metrics")
+
+                            baseline_clim, target_clim, corrected_clim = select_performance_climatologies(
+                                s=s,
+                                climatologies=performance_climatologies,
+                                physical=raw_physical,
+                                metric_fields=(metric_fc, metric_an, metric_mlfc),
+                                sample_id=sample_id,
+                                mode=performance_mode,
+                                realization_order=realization_order,
+                            )
+
                         part = get_metric_improvement_timeseries(
-                            s=s, baseline=metric_fc, target=metric_an, corrected=metric_mlfc,
-                            leadtime=leadtime, metric=PERFORMANCE_METRIC,
+                            s=s,
+                            baseline=metric_fc,
+                            target=metric_an,
+                            corrected=metric_mlfc,
+                            leadtime=leadtime,
+                            metric=PERFORMANCE_METRIC,
                             improvement_unit=PERFORMANCE_IMPROVEMENT_UNIT,
                             period_reference=PERFORMANCE_REFERENCE_TIME_PERIOD,
+                            baseline_clim=baseline_clim,
+                            target_clim=target_clim,
+                            corrected_clim=corrected_clim,
                         )
+
                         part["performance_sample_within_init"] = sample_id
                         part[SAMPLE_DIM] = sample_id
                         metric_frames.append(part)
 
                 metric_df = pd.concat(metric_frames, ignore_index=True)
                 if performance_mode == "mean" and REALIZATION_MODE != "mean":
-                    # Explicit override: all plotted members at one time share
-                    # the same ensemble-mean score. Keep the actual score's ID.
+                    # Explicit override: all plotted members at one time share the same ensemble-mean score. Keep the actual score's ID.
                     metric_df = pd.concat(
                         [metric_df.assign(**{SAMPLE_DIM: i}) for i in primary_ids],
                         ignore_index=True,
@@ -1423,6 +1597,7 @@ def get_leadtime_stats(
                 stats["neural_member"] = NEURAL_MEMBER
             stats["distribution_baseline"] = DISTRIBUTION_BASELINE
             stats["performance_baseline"] = PERFORMANCE_BASELINE
+            stats["performance_metric"] = PERFORMANCE_METRIC
             stats["realization_mode"] = REALIZATION_MODE
             stats["performance_realization_mode"] = performance_mode
             frames.append(stats)
@@ -1445,6 +1620,7 @@ def get_leadtime_stats(
                     extra_df["split"] = split
                     extra_df["distribution_baseline"] = DISTRIBUTION_BASELINE
                     extra_df["performance_baseline"] = PERFORMANCE_BASELINE
+                    extra_df["performance_metric"] = PERFORMANCE_METRIC
                     extra_df["realization_mode"] = REALIZATION_MODE
                     extra_df["performance_realization_mode"] = performance_mode
 
@@ -1465,6 +1641,7 @@ def get_leadtime_stats(
                             radial_spectral["split"] = split
                             radial_spectral["distribution_baseline"] = DISTRIBUTION_BASELINE
                             radial_spectral["performance_baseline"] = PERFORMANCE_BASELINE
+                            radial_spectral["performance_metric"] = PERFORMANCE_METRIC
                             radial_spectral["realization_mode"] = REALIZATION_MODE
                             radial_spectral["performance_realization_mode"] = performance_mode
                             spectral_frames.append(radial_spectral)
@@ -1529,6 +1706,15 @@ def merge_scatter_statistics(
     return diagnostics.merge(wide, on=keys, how="left", validate="one_to_one")
 
 def main() -> None:
+    if COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS:
+        if PERFORMANCE_METRIC in ANOMALY_PERFORMANCE_METRICS:
+            if PERFORMANCE_METRICS_NORMALIZED:
+                raise ValueError("Anomaly performance metrics require physical fields")
+            if PERFORMANCE_BASELINE != "baseline":
+                raise ValueError("Anomaly performance metrics require PERFORMANCE_BASELINE='baseline'")
+        elif "anom" in PERFORMANCE_METRIC or PERFORMANCE_METRIC == "acc":
+            raise ValueError(f"Unsupported per-initialization anomaly performance metric: {PERFORMANCE_METRIC!r}")
+
     if PLOT_DISTRIBUTIONS or PLOT_MEAN_STD_SCATTERS:
         if not DISTRIBUTION_MEAN_STD_SCATTER_FIELDS or len(set(DISTRIBUTION_MEAN_STD_SCATTER_FIELDS)) != len(DISTRIBUTION_MEAN_STD_SCATTER_FIELDS):
             raise ValueError("DISTRIBUTION_MEAN_STD_SCATTER_FIELDS must contain unique selected fields")
@@ -1653,7 +1839,7 @@ def main() -> None:
                 f"normalized_{NORMALIZED_SOURCE}"
                 if PERFORMANCE_METRICS_NORMALIZED else "physical"
             )
-            experiment_output = experiment_output / f"performance_{performance_space}_{performance_mode}" / PERFORMANCE_BASELINE
+            experiment_output = experiment_output / f"performance_{performance_space}_{performance_mode}" / PERFORMANCE_BASELINE / PERFORMANCE_METRIC
 
         if NEURAL_MEMBER is not None:
             experiment_output = experiment_output / f"neural_member_{NEURAL_MEMBER}"
