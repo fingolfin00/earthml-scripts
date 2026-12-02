@@ -1,5 +1,6 @@
 from pathlib import Path
 from contextlib import contextmanager
+from collections.abc import Callable
 from time import perf_counter
 from itertools import combinations
 import torch
@@ -39,6 +40,47 @@ from earthml.metrics import (
     build_metric_improvements,
 )
 
+# ============================================================================
+# Definitions
+# ============================================================================
+
+RealizationMode = Literal["member", "all", "mean"]
+SAMPLE_DIM = "sample_within_init"
+SAMPLE_KEYS = ["time", SAMPLE_DIM]
+
+SHAPE_METRICS = {
+    "mean",
+    "std",
+    "skewness",
+    "excess_kurtosis",
+}
+
+ZSCORE_METRICS = {
+    f"{name}{suffix}"
+    for name in SHAPE_METRICS
+    for suffix in ("_zscore", "_abs_zscore")
+}
+
+SPECTRAL_METRICS = {
+    "low_frequency_power_fraction",
+    "high_frequency_power_fraction",
+    "high_low_power_ratio",
+    "spectral_centroid",
+}
+
+SINGLE_FIELD_METRICS = SHAPE_METRICS | ZSCORE_METRICS | SPECTRAL_METRICS | {
+    "rms_laplacian",
+    "mean_abs_laplacian",
+}
+
+PAIRWISE_METRICS = {
+    "correlation",
+    "cosine",
+    "rms_ratio",
+    "projection",
+    "orthogonal_rms",
+    "mean_product",
+}
 
 # ============================================================================
 # Configuration
@@ -63,12 +105,14 @@ OUTPUT_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
     # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
 )
-INTERPOLATE_ANALYSIS = False # weather
+INTERPOLATE_ANALYSIS = True # seasonal
+# INTERPOLATE_ANALYSIS = False # weather
 BUILD_ANALYSIS = True
 
-PLOT_DISTRIBUTIONS = False
-PLOT_DIAGNOSTIC_SCATTERS = True
-PLOT_SPECTRAL_WAVENUMBER_CORRELATION = True
+PLOT_DISTRIBUTIONS = True
+PLOT_MEAN_STD_SCATTERS = True
+PLOT_DIAGNOSTIC_SCATTERS = False
+PLOT_SPECTRAL_WAVENUMBER_CORRELATION = False
 
 DEBUG_TIMING = False
 
@@ -95,8 +139,8 @@ REGIONS = [
 
 FILTERS = dict(
     net_name="SmaAt_UNet",
-    target_mode="residual",
-    # loss_name="GeoMaskedMSELoss",
+    # target_mode="analysis",
+    loss_name="GeoMaskedMSELoss",
     # train_subsamples=264,
     # normalization_input_mean="channel",
     # normalization_input_std="channel",
@@ -109,6 +153,7 @@ FILTERS = dict(
 
 # None -> all experiment leadtimes
 LEADTIMES: list[int] | None = None
+# LEADTIMES: list[int] | None = [6]
 # LEADTIMES: list[int] | None = [72]
 
 # Optional box used consistently for normalized-input statistics, spectral
@@ -128,14 +173,34 @@ LON_RANGE: tuple[float, float] | None = None
 NORMALIZED_DISTRIBUTION = True
 
 # Same normalized-field source policy as plot_maps.py.
-NORMALIZED_SOURCE: Literal["saved", "reconstructed", "auto"] = "auto"
+NORMALIZED_SOURCE: Literal["saved", "reconstructed", "auto"] = "reconstructed"
+
+BaselineName = Literal["baseline", "baseline_climatological", "baseline_zero_correction"]
+DISTRIBUTION_BASELINE: BaselineName = "baseline_zero_correction"
+PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
+
+# Applies to both normalized and physical distribution/diagnostic fields
+# member: one member; all: every member separately; mean: ensemble maps first
+REALIZATION_MODE: RealizationMode = "mean"
+
+# Only used for mean-std scatter backgrounds in member mode
+# Histograms/KDEs and diagnostics still use the selected member
+MEAN_STD_BACKGROUND_ALL_MEMBERS = True
+
+# match: evaluate the same member(s) or ensemble mean as the plotted fields.
+# mean: color plotted samples by ensemble-mean performance instead.
+# The default preserves the previous physical ensemble-mean performance setting.
+PERFORMANCE_REALIZATION_MODE: Literal["match", "mean"] = "match"
+CLIM_TIME_RANGE = "train"
+CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
+CLIM_ROLLING_WINDOW: int | None = None
 ALLOW_NORMALIZER_REFIT = True
 NEURAL_MEMBER: int | None = None
 
-# Select one actual NN input channel, target channel and sample per initialization.
-# None is allowed only if the corresponding dimension has size one.
-# Input defaults to channel 0, even when extra input channels are present.
-# The time-based scatter/performance joins require one map per initialization.
+# Select one actual NN input channel and target channel.
+# SAMPLE_WITHIN_INIT is a zero-based member position, used only in member mode
+# None is allowed only if the corresponding dimension has size one
+# All/mean modes ignore SAMPLE_WITHIN_INIT; channels remain independently selected
 INPUT_CHANNEL: int | None = 0
 TARGET_CHANNEL: int | None = None
 SAMPLE_WITHIN_INIT: int | None = None
@@ -146,14 +211,15 @@ DISTRIBUTION_SPLIT_RANGE: list[Literal["train", "val", "test"]] = [
     "test",
 ]
 
-DISTRIBUTION_FIELD: FieldName = (
-    # "input"
-    "target"
-    # "corrected"
-    # "fc_error"
-    # "mlfc_error"
-    # "ideal_correction"
-    # "ml_correction"
+DISTRIBUTION_MEAN_STD_SCATTER_FIELDS: tuple[FieldName, ...] = (
+    "input",
+    # "baseline",
+    "target",
+    "corrected",
+    # "input_error",
+    # "corrected_error",
+    # "ideal_correction",
+    # "correction",
 )
 
 # ----------------------------------------------------------------------------
@@ -166,13 +232,13 @@ DISTRIBUTION_QUANTITIES = (
     "skewness",
     "excess_kurtosis",
     # "mean_zscore",
-    "mean_abs_zscore",
+    # "mean_abs_zscore",
     # "std_zscore",
-    "std_abs_zscore",
+    # "std_abs_zscore",
     # "skewness_zscore",
-    "skewness_abs_zscore",
+    # "skewness_abs_zscore",
     # "excess_kurtosis_zscore",
-    "excess_kurtosis_abs_zscore",
+    # "excess_kurtosis_abs_zscore",
 )
 
 PLOT_MONTHLY = False
@@ -398,12 +464,13 @@ SCATTER_MARKER_SIZE = 5.0
 
 # Diagnostic quantities computed from the same fields used for distributions
 DIAGNOSTIC_METRICS = (
-    # "mean", "std", "skewness", "excess_kurtosis",
+    "mean", "std",
+    # "skewness", "excess_kurtosis",
     # "mean_abs_zscore", "std_abs_zscore",
     # "skewness_abs_zscore", "excess_kurtosis_abs_zscore",
     # "correlation", "cosine", "rms_ratio", "orthogonal_rms",
     # "mean_product", "rms_laplacian", "mean_abs_laplacian",
-    "spectral_centroid", "high_frequency_power_fraction",
+    # "spectral_centroid", "high_frequency_power_fraction",
 )
 
 DIAGNOSTIC_FIELDS = (
@@ -412,50 +479,34 @@ DIAGNOSTIC_FIELDS = (
     "correction",
 )
 
-SHAPE_METRICS = {"mean", "std", "skewness", "excess_kurtosis"}
-
-ZSCORE_METRICS = {
-    f"{name}{suffix}"
-    for name in SHAPE_METRICS
-    for suffix in ("_zscore", "_abs_zscore")
-}
-
-SINGLE_FIELD_METRICS = SHAPE_METRICS | ZSCORE_METRICS | {
-    "rms_laplacian", "mean_abs_laplacian",
-    "low_frequency_power_fraction", "high_frequency_power_fraction",
-    "high_low_power_ratio", "spectral_centroid",
-}
-
-PAIRWISE_METRICS = {
-    "correlation", "cosine", "rms_ratio", "projection",
-    "orthogonal_rms", "mean_product",
-}
-
-SPECTRAL_METRICS = {
-    "low_frequency_power_fraction", "high_frequency_power_fraction",
-    "high_low_power_ratio", "spectral_centroid",
-}
-
 # Labels
 FIELD_LABELS = {
     "input": "NN input" if NORMALIZED_DISTRIBUTION else "FC",
     "baseline": "baseline",
     "target": "NN target" if NORMALIZED_DISTRIBUTION else "analysis",
     "corrected": "NN prediction" if NORMALIZED_DISTRIBUTION else "MLFC",
-    "input_error": "FC error", "corrected_error": "MLFC error",
-    "ideal_correction": "ideal correction", "correction": "ML correction",
-    "input_squared_error": "FC squared error",
+    "input_error": "Baseline error",
+    "corrected_error": "MLFC error",
+    "ideal_correction": "Ideal correction",
+    "correction": "Applied correction",
+    "input_squared_error": "Baseline squared error",
     "corrected_squared_error": "MLFC squared error",
-    "squared_error_improvement": "Squared error change (MLFC - FC)",
+    "squared_error_improvement": "Squared error change (MLFC - baseline)",
 }
 
 METRIC_LABELS = {
-    "mean": "Spatial mean", "std": "Spatial standard deviation",
-    "skewness": "Spatial skewness", "excess_kurtosis": "Spatial excess kurtosis",
-    "rms_laplacian": "RMS Laplacian", "mean_abs_laplacian": "Mean |Laplacian|",
-    "correlation": "Spatial correlation", "cosine": "Cosine similarity",
-    "rms_ratio": "RMS ratio", "projection": "Projection coefficient",
-    "orthogonal_rms": "Orthogonal RMS", "mean_product": "Mean product",
+    "mean": "Spatial mean",
+    "std": "Spatial standard deviation",
+    "skewness": "Spatial skewness",
+    "excess_kurtosis": "Spatial excess kurtosis",
+    "rms_laplacian": "RMS Laplacian",
+    "mean_abs_laplacian": "Mean |Laplacian|",
+    "correlation": "Spatial correlation",
+    "cosine": "Cosine similarity",
+    "rms_ratio": "RMS ratio",
+    "projection": "Projection coefficient",
+    "orthogonal_rms": "Orthogonal RMS",
+    "mean_product": "Mean product",
     "low_frequency_power_fraction": "Low-frequency power fraction",
     "high_frequency_power_fraction": "High-frequency power fraction",
     "high_low_power_ratio": "High/low frequency power ratio",
@@ -645,34 +696,238 @@ def _resolve_normalized_index(
     return int(ds[dim].values[index])
 
 
-def select_normalized_fields(ds: xr.Dataset) -> Fields:
-    """Keep one input channel, target channel and sample per initialization."""
+def _resolve_member_position(size: int) -> int:
+    index = SAMPLE_WITHIN_INIT
+    if index is None:
+        if size != 1:
+            raise ValueError(f"Select SAMPLE_WITHIN_INIT explicitly for {size} members")
+        index = 0
+    if not 0 <= index < size:
+        raise ValueError(f"SAMPLE_WITHIN_INIT={index} outside [0, {size - 1}]")
+    return index
+
+
+def map_evaluation_fields(
+    fields: Fields,
+    transform: Callable[[xr.DataArray], xr.DataArray],
+) -> Fields:
+    if fields.corrected is None:
+        raise ValueError("MLFC dataset is required")
+    return Fields(
+        input=transform(fields.input),
+        target=transform(fields.target),
+        corrected=transform(fields.corrected),
+        baseline=transform(fields.reference_baseline),
+    )
+
+
+def align_evaluation_fields(fields: Fields) -> Fields:
+    """Use common valid support for all forecast comparisons."""
+    if fields.corrected is None:
+        raise ValueError("MLFC dataset is required")
+    b, y, p = xr.align(fields.reference_baseline, fields.target, fields.corrected, join="exact")
+    if set(b.dims) != set(y.dims) or set(p.dims) != set(y.dims):
+        raise ValueError(f"Incompatible evaluation dimensions: {b.dims}, {y.dims}, {p.dims}")
+    valid = np.isfinite(b) & np.isfinite(y) & np.isfinite(p)
+    return Fields(input=fields.input, baseline=b.where(valid), target=y.where(valid), corrected=p.where(valid))
+
+
+def select_normalized_fields(
+    ds: xr.Dataset,
+    baseline: BaselineName,
+    mode: RealizationMode,
+) -> Fields:
+    """Select channels and retain a common sample axis for member/all/mean."""
     if "neural_member" in ds.dims:
         raise ValueError("Select NEURAL_MEMBER explicitly when computing normalized diagnostics")
 
     time_dim = ds.earthml.guessed_dims.time
     if time_dim is None or not ds.get_index(time_dim).is_unique:
         raise ValueError("Expected unique initialization timestamps")
+    if baseline not in ds:
+        raise ValueError(f"Missing {baseline}; use NORMALIZED_SOURCE='reconstructed' for older stores")
 
-    return get_normalized_fields(
+    # Realizations encoded as channels are not separate NN samples. Do not
+    # silently pool unrelated channels or fabricate a memberwise target.
+    if mode != "member" and ds.attrs.get("channel_representation") == "realization":
+        names = ds.coords.get("input_channel_name")
+        if names is None or any(str(n).rsplit("__r", 1)[-1].isdigit() and "__r" in str(n)
+                                for n in names.values):
+            raise ValueError(
+                "Normalized all/mean modes require realizations represented as samples, "
+                "not as input channels. Use physical distributions for this configuration."
+            )
+
+    n = ds.sizes.get(SAMPLE_DIM, 1)
+    member = _resolve_member_position(n) if mode == "member" else None
+    sample_label = (
+        _resolve_normalized_index(ds, SAMPLE_DIM, member)
+        if member is not None else None
+    )
+    fields = get_normalized_fields(
         ds=ds,
-        sample_within_init=_resolve_normalized_index(
-            ds,
-            "sample_within_init",
-            SAMPLE_WITHIN_INIT,
-        ),
-        input_channel=_resolve_normalized_index(
-            ds,
-            "input_channel",
-            INPUT_CHANNEL,
-        ),
-        target_channel=_resolve_normalized_index(
-            ds,
-            "target_channel",
-            TARGET_CHANNEL,
-        ),
+        baseline=baseline,
+        sample_within_init=sample_label,
+        input_channel=_resolve_normalized_index(ds, "input_channel", INPUT_CHANNEL),
+        target_channel=_resolve_normalized_index(ds, "target_channel", TARGET_CHANNEL),
         apply_masks=True,
     )
+
+    def prepare(da: xr.DataArray) -> xr.DataArray:
+        if SAMPLE_DIM not in da.dims:
+            return da.expand_dims({SAMPLE_DIM: [0 if member is None else member]})
+        # Use positions as a common sample identifier (labels may be reordered
+        # to match the physical forecast before this function is called).
+        return da.assign_coords({SAMPLE_DIM: np.arange(da.sizes[SAMPLE_DIM])})
+
+    fields = align_evaluation_fields(map_evaluation_fields(fields, prepare))
+    if mode == "mean":
+        # Average normalized maps, not their already calculated statistics.
+        fields = map_evaluation_fields(
+            fields,
+            lambda da: da.mean(SAMPLE_DIM, skipna=True, keep_attrs=True).expand_dims({SAMPLE_DIM: [-1]}),
+        )
+        fields = align_evaluation_fields(fields)
+    return fields
+
+
+def match_normalized_physical_samples(
+    ds: xr.Dataset,
+    physical: Fields,
+    *,
+    normalized_primary: bool,
+) -> tuple[xr.Dataset, np.ndarray | None]:
+    """Match sample order across spaces, using source realization labels when saved."""
+    fc = physical.input
+    n_normalized = ds.sizes.get(SAMPLE_DIM, 1)
+    n_physical = fc.sizes.get("realization", 1)
+    if n_normalized != n_physical:
+        raise ValueError(
+            f"Normalized samples ({n_normalized}) and physical realizations ({n_physical}) differ. "
+            "Use mean performance for normalized plots, or evaluate in one space."
+        )
+    if n_physical == 1:
+        return ds, None
+
+    physical_labels = fc.get_index("realization")
+    if not physical_labels.is_unique:
+        raise ValueError("Physical realization labels must be unique")
+    if "sample_realization" not in ds.coords:
+        print(
+            "WARNING: normalized dataset has no sample_realization coordinate; "
+            "assuming its sample order equals the physical FC realization order.",
+            flush=True,
+        )
+        return ds, None
+
+    coord = ds["sample_realization"]
+    if coord.dims != (SAMPLE_DIM,):
+        raise ValueError("sample_realization must be a one-dimensional sample coordinate")
+    normalized_labels = pd.Index(coord.values)
+    if not normalized_labels.is_unique or (physical_labels.get_indexer(normalized_labels) < 0).any():
+        raise ValueError("Normalized and physical realization labels do not match")
+    if normalized_primary:
+        return ds, normalized_labels.to_numpy()
+    return ds.isel({SAMPLE_DIM: normalized_labels.get_indexer(physical_labels)}), None
+
+
+def select_physical_fields(
+    s: Settings,
+    fields: Fields,
+    baseline: BaselineName,
+    climatological: xr.DataArray | None,
+    training_climatological: xr.DataArray | None,
+    mode: RealizationMode,
+    realization_order: np.ndarray | None = None,
+) -> Fields:
+    """Select physical reference and member(s), or average maps before evaluation."""
+    fc = fields.input
+    if fields.corrected is None:
+        raise ValueError("MLFC dataset is required")
+    p = fields.corrected
+    y = fields.target
+    dim = "realization"
+    n_fc = fc.sizes.get(dim, 1)
+    n_p = p.sizes.get(dim, 1)
+
+    if mode != "mean" and n_fc != n_p:
+        raise ValueError(
+            f"Cannot pair {n_fc} FC and {n_p} MLFC realizations for memberwise evaluation. "
+            "Use REALIZATION_MODE='mean' for physical plots, or "
+            "PERFORMANCE_REALIZATION_MODE='mean' for normalized plots with physical performance."
+        )
+
+    if mode == "mean":
+        sample_ids = np.array([-1])
+        labels = None
+    else:
+        sample_ids = (np.array([_resolve_member_position(n_fc)])
+                      if mode == "member" else np.arange(n_fc))
+        if dim in fc.dims:
+            fc_labels = fc.get_index(dim)
+            if not fc_labels.is_unique:
+                raise ValueError("Physical FC realization labels must be unique")
+            order = fc_labels.to_numpy() if realization_order is None else np.asarray(realization_order)
+            if len(order) != n_fc or not pd.Index(order).is_unique or (fc_labels.get_indexer(order) < 0).any():
+                raise ValueError("Requested realization order does not match FC labels")
+            labels = order[sample_ids]
+        else:
+            labels = None
+
+    if baseline == "baseline":
+        b = fc
+    elif baseline == "baseline_climatological":
+        if climatological is None:
+            raise ValueError("Missing climatological baseline")
+        b = climatological
+    elif baseline == "baseline_zero_correction":
+        if s.target_mode in {"anomaly", "anomaly_residual", "anomaly_residual_realization"}:
+            if training_climatological is None:
+                raise ValueError("Missing training climatological baseline")
+            b = training_climatological
+        else:
+            b = fc
+        if (s.target_mode in {"residual", "anomaly_residual"} or s.input_realization_avg
+                or n_p == 1) and dim in b.dims:
+            b = b.mean(dim, skipna=True, keep_attrs=True)
+    else:
+        raise ValueError(f"Unsupported baseline {baseline!r}")
+
+    def select(da: xr.DataArray) -> xr.DataArray:
+        if mode == "mean":
+            if dim in da.dims:
+                da = da.mean(dim, skipna=True, keep_attrs=True)
+            return da.expand_dims({SAMPLE_DIM: sample_ids})
+        if dim in da.dims and da.sizes[dim] > 1:
+            if labels is None:
+                raise ValueError("Cannot match physical realization labels")
+            idx = da.get_index(dim)
+            if not idx.is_unique or (idx.get_indexer(labels) < 0).any():
+                raise ValueError(f"Physical field {da.name!r} is missing matching realization labels")
+            da = da.sel({dim: labels}).rename({dim: SAMPLE_DIM})
+            return da.assign_coords({SAMPLE_DIM: sample_ids})
+        if dim in da.dims:
+            da = da.isel({dim: 0}, drop=True)
+        # Deterministic analysis and ensemble-mean residual references apply
+        # to every member, not only to member zero.
+        return da.expand_dims({SAMPLE_DIM: sample_ids})
+
+    fc, y, p, b = map(select, (fc, y, p, b))
+    time_dim = fc.earthml.guessed_dims.time
+    if time_dim is None:
+        raise ValueError("Missing physical time dimension")
+    times = fc.get_index(time_dim)
+    if not times.is_unique:
+        raise ValueError("Physical initialization timestamps must be unique")
+    for da in (y, p, b):
+        index = da.get_index(time_dim)
+        if not index.is_unique:
+            raise ValueError("Physical initialization timestamps must be unique")
+        times = times.intersection(index)
+    if times.empty:
+        raise ValueError("No common physical timestamps")
+    fc, y, p, b = (da.sel({time_dim: times}) for da in (fc, y, p, b))
+    return align_evaluation_fields(Fields(input=fc, target=y, corrected=p, baseline=b))
 
 
 def metric_datasets(
@@ -699,13 +954,13 @@ def metric_datasets(
 def get_required_fields() -> set[str]:
     required = set()
 
-    if PLOT_DISTRIBUTIONS:
-        required.add(DISTRIBUTION_FIELD)
+    if PLOT_DISTRIBUTIONS or PLOT_MEAN_STD_SCATTERS:
+        required.update(DISTRIBUTION_MEAN_STD_SCATTER_FIELDS)
 
+    if PLOT_DISTRIBUTIONS:
         for specs in (
             DISTRIBUTION_REFERENCES_MEAN,
             DISTRIBUTION_REFERENCES_STD,
-            MEAN_STD_REFERENCES,
         ):
             required.update(field for field, _ in specs)
 
@@ -713,9 +968,12 @@ def get_required_fields() -> set[str]:
             DISTRIBUTION_REFERENCE_BANDS_MEAN,
             DISTRIBUTION_REFERENCE_BANDS_STD,
             DISTRIBUTION_REFERENCE_BANDS,
-            MEAN_STD_REFERENCE_BANDS,
         ):
             required.update(field for field, _, _ in specs)
+
+    if PLOT_MEAN_STD_SCATTERS:
+        required.update(field for field, _ in MEAN_STD_REFERENCES)
+        required.update(field for field, _, _ in MEAN_STD_REFERENCE_BANDS)
 
     if PLOT_DIAGNOSTIC_SCATTERS:
         required.update(DIAGNOSTIC_FIELDS)
@@ -759,7 +1017,7 @@ def get_metric_improvement_timeseries(
     # Baseline forecast metric
     # ------------------------------------------------------------
 
-    print("Calculating FC performance metric...", flush=True)
+    print(f"Calculating {PERFORMANCE_BASELINE} performance metric...", flush=True)
 
     fc_metrics = get_metrics(
         an=target,
@@ -849,14 +1107,14 @@ def get_metric_improvement_timeseries(
             leadtime=leadtime
         )
 
-    # Remove singleton dimensions such as period="all"
-    improvement_da = improvement_da.squeeze(
-        drop=True
-    )
-
+    # Remove singleton dimensions such as period="all", but never time.
     time_dim = improvement_da.earthml.guessed_dims.time
     if time_dim is None:
         raise ValueError("Could not determine time dimension of metric improvement")
+    improvement_da = improvement_da.squeeze(
+        dim=[d for d in improvement_da.dims if d != time_dim and improvement_da.sizes[d] == 1],
+        drop=True,
+    )
 
     # After selecting the lead and period, this should be a one-dimensional timeseries
     extra_dims = [
@@ -886,14 +1144,9 @@ def get_metric_improvement_timeseries(
         )
     )
 
-    metric_df = (
-        metric_df
-        .drop_duplicates(
-            subset="time"
-        )
-        .sort_values("time")
-        .reset_index(drop=True)
-    )
+    if metric_df["time"].duplicated().any():
+        raise ValueError("Expected unique performance times for one member")
+    metric_df = metric_df.sort_values("time").reset_index(drop=True)
 
     return metric_df
 
@@ -904,79 +1157,37 @@ def get_performance_extrema(
     n_best: int,
     n_worst: int,
 ) -> pd.DataFrame:
-    """
-    Return unique best/worst timesteps according to metric improvement.
-
-    Positive improvement means the corrected forecast is better, so the
-    largest values are the best timesteps and the smallest values are the
-    worst timesteps.
-
-    Performance is currently attached only to test rows. If one initialization
-    corresponds to multiple samples, it still appears only once here.
-    """
-    columns = [
-        "time",
-        "metric_improvement",
-        "extreme",
-        "rank",
-    ]
-
+    """Rank distinct initialization/member pairs, not duplicate field rows."""
+    keys = (["split"] if "split" in stats else []) + SAMPLE_KEYS
+    columns = [*keys, "metric_improvement", "extreme", "rank"]
     if "metric_improvement" not in stats.columns:
         return pd.DataFrame(columns=columns)
 
     perf = (
-        stats.loc[
-            stats["metric_improvement"].notna(),
-            [
-                "time",
-                "metric_improvement",
-            ],
-        ]
-        .drop_duplicates(subset="time")
-        .sort_values("metric_improvement")
+        stats.loc[stats["metric_improvement"].notna(), [*keys, "metric_improvement"]]
+        .drop_duplicates(subset=keys)
+        .sort_values("metric_improvement", kind="stable")
         .reset_index(drop=True)
     )
-
     if perf.empty:
         return pd.DataFrame(columns=columns)
 
-    n_best = max(int(n_best), 0)
-    n_worst = max(int(n_worst), 0)
-
     frames = []
-    if n_worst > 0:
+    n_worst = max(int(n_worst), 0)
+    n_best = max(int(n_best), 0)
+    if n_worst:
         worst = perf.head(n_worst).copy()
-
         worst["extreme"] = "worst"
         worst["rank"] = np.arange(1, len(worst) + 1)
-
         frames.append(worst)
-
-    if n_best > 0:
-        best = (
-            perf.tail(n_best)
-            .sort_values(
-                "metric_improvement",
-                ascending=False,
-            )
-            .copy()
-        )
-
+    if n_best:
+        best = perf.tail(n_best).sort_values("metric_improvement", ascending=False, kind="stable").copy()
         best["extreme"] = "best"
         best["rank"] = np.arange(1, len(best) + 1)
-
         frames.append(best)
-
     if not frames:
         return pd.DataFrame(columns=columns)
-    return (
-        pd.concat(
-            frames,
-            ignore_index=True,
-        )
-        .drop_duplicates(subset="time")
-        .reset_index(drop=True)
-    )
+    return pd.concat(frames, ignore_index=True).drop_duplicates(subset=keys).reset_index(drop=True)
 
 
 def format_extrema_label(row: pd.Series) -> str:
@@ -992,10 +1203,8 @@ def format_extrema_label(row: pd.Series) -> str:
 def format_extrema_annotation(row: pd.Series) -> str:
     time = pd.Timestamp(row["time"])
 
-    return (
-        f"{format_extrema_label(row)} "
-        f"{time.strftime(ANNOTATION_DATE_FORMAT)}"
-    )
+    member = f" r{int(row[SAMPLE_DIM])}" if REALIZATION_MODE == "all" else ""
+    return f"{format_extrema_label(row)} {time.strftime(ANNOTATION_DATE_FORMAT)}{member}"
 
 # ============================================================================
 # Build field-distribution statistics for one leadtime
@@ -1005,214 +1214,239 @@ def get_leadtime_stats(
     s: Settings,
     leadtime: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    print("=" * 80)
     print(
-        "=" * 80
-    )
-
-    print(
-        f"{s.output_name}\n"
-        f"leadtime={leadtime} "
-        f"{s.leadtime_unit}, "
+        f"{s.output_name}\nleadtime={leadtime} {s.leadtime_unit}, "
         f"splits={DISTRIBUTION_SPLIT_RANGE}"
     )
-
-    print(
-        "Selected spatial region: "
-        f"lat={LAT_RANGE}, lon={LON_RANGE}"
-    )
-
+    print(f"Selected spatial region: lat={LAT_RANGE}, lon={LON_RANGE}")
     space = "normalized" if NORMALIZED_DISTRIBUTION else "physical"
+    performance_mode: RealizationMode = (
+        REALIZATION_MODE if PERFORMANCE_REALIZATION_MODE == "match" else "mean"
+    )
+    print(f"Realization mode={REALIZATION_MODE}; performance mode={performance_mode}")
 
     frames = []
     diagnostic_frames = []
     spectral_frames = []
     for split in DISTRIBUTION_SPLIT_RANGE:
         print(f"[STAGE] {s.var_fc}/{leadtime}: split={split}", flush=True)
-
         need_performance = (
             (COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS)
             and split == PERFORMANCE_SPLIT
         )
-
-        normalized = None
-        physical = None
+        all_background = (
+            REALIZATION_MODE == "member"
+            and PLOT_MEAN_STD_SCATTERS
+            and MEAN_STD_BACKGROUND_ALL_MEMBERS
+            and split != PERFORMANCE_SPLIT
+        )
+        data_mode: RealizationMode = "all" if all_background else REALIZATION_MODE
         ds = None
+        subset = None
+        raw_physical = None
+        climatological = None
+        training_climatological = None
+        realization_order = None
 
-        if NORMALIZED_DISTRIBUTION or (need_performance and PERFORMANCE_METRICS_NORMALIZED):
-            with timing(f"{s.var_fc}/{leadtime}/{split} {NORMALIZED_SOURCE} normalized data"):
-                ds = get_normalized_dataset(
-                    s=s,
-                    split=split,
-                    leadtime=leadtime,
-                    neural_member=NEURAL_MEMBER,
-                    source=NORMALIZED_SOURCE,
-                    interpolate_analysis=INTERPOLATE_ANALYSIS,
-                    allow_refit=ALLOW_NORMALIZER_REFIT,
+        try:
+            if NORMALIZED_DISTRIBUTION or (need_performance and PERFORMANCE_METRICS_NORMALIZED):
+                with timing(f"{s.var_fc}/{leadtime}/{split} {NORMALIZED_SOURCE} normalized data"):
+                    ds = get_normalized_dataset(
+                        s=s, split=split, leadtime=leadtime,
+                        neural_member=NEURAL_MEMBER, source=NORMALIZED_SOURCE,
+                        interpolate_analysis=INTERPOLATE_ANALYSIS,
+                        allow_refit=ALLOW_NORMALIZER_REFIT,
+                    )
+                    subset = subset_diagnostic_dataset_region(ds, LAT_RANGE, LON_RANGE)
+
+            if not NORMALIZED_DISTRIBUTION or (need_performance and not PERFORMANCE_METRICS_NORMALIZED):
+                with timing(f"{s.var_fc}/{leadtime}/{split} physical data loading"):
+                    raw_physical = get_physical_fields(
+                        s=s, time_range=split, wanted_leadtimes=[leadtime],
+                        interpolate=INTERPOLATE_ANALYSIS, build_analysis=BUILD_ANALYSIS,
+                    )
+                    if raw_physical.corrected is None:
+                        raise ValueError("MLFC dataset is required")
+                    if NEURAL_MEMBER is not None:
+                        if "neural_member" in raw_physical.corrected.dims:
+                            raw_physical.corrected = raw_physical.corrected.sel(neural_member=NEURAL_MEMBER, drop=True)
+                        elif s.neural_ensemble:
+                            raise ValueError("Physical predictions have no neural_member dimension")
+                    if "neural_member" in raw_physical.corrected.dims:
+                        raise ValueError("Select NEURAL_MEMBER explicitly for physical diagnostics")
+
+                    required_baselines = set()
+                    if not NORMALIZED_DISTRIBUTION:
+                        required_baselines.add(DISTRIBUTION_BASELINE)
+                    if need_performance and not PERFORMANCE_METRICS_NORMALIZED:
+                        required_baselines.add(PERFORMANCE_BASELINE)
+
+                    anomaly_mode = s.target_mode in {"anomaly", "anomaly_residual", "anomaly_residual_realization"}
+                    if "baseline_climatological" in required_baselines or (
+                        "baseline_zero_correction" in required_baselines and anomaly_mode
+                    ):
+                        from earthml.base.fields import get_physical_climatological_baseline
+
+                        def get_clim(period, time_range, rolling_window):
+                            return get_physical_climatological_baseline(
+                                s=s, fields=raw_physical, clim_time_range=time_range,
+                                clim_period=period, clim_rolling_window=rolling_window,
+                                interpolate=INTERPOLATE_ANALYSIS, build_analysis=BUILD_ANALYSIS,
+                                recalculate_climatology=False,
+                            )
+
+                        if "baseline_climatological" in required_baselines:
+                            climatological = get_clim(CLIM_PERIOD, CLIM_TIME_RANGE, CLIM_ROLLING_WINDOW)
+                        if "baseline_zero_correction" in required_baselines and anomaly_mode:
+                            training_climatological = (
+                                climatological if climatological is not None and CLIM_PERIOD == s.clim_period
+                                and CLIM_TIME_RANGE == "train" and CLIM_ROLLING_WINDOW is None
+                                else get_clim(s.clim_period, "train", None)
+                            )
+
+            if subset is not None and raw_physical is not None and need_performance and performance_mode != "mean":
+                subset, realization_order = match_normalized_physical_samples(
+                    subset, raw_physical, normalized_primary=NORMALIZED_DISTRIBUTION,
                 )
 
-                subset = subset_diagnostic_dataset_region(
-                    ds,
-                    LAT_RANGE,
-                    LON_RANGE,
+            def fields_for_baseline(normalized: bool, baseline: BaselineName, mode: RealizationMode) -> Fields:
+                if normalized:
+                    if subset is None:
+                        raise ValueError("Normalized dataset was not loaded")
+                    return select_normalized_fields(subset, baseline, mode)
+                if raw_physical is None:
+                    raise ValueError("Physical fields were not loaded")
+                selected = select_physical_fields(
+                    s, raw_physical, baseline, climatological, training_climatological,
+                    mode, realization_order=realization_order,
+                )
+                return map_evaluation_fields(
+                    selected,
+                    lambda da: subset_diagnostic_dataset_region(da, LAT_RANGE, LON_RANGE),
                 )
 
-                normalized = select_normalized_fields(subset)
-                normalized.baseline, normalized.target, normalized.corrected = xr.align(
-                    normalized.reference_baseline,
-                    normalized.target,
-                    normalized.corrected,
-                    join="exact",
+            selected = fields_for_baseline(NORMALIZED_DISTRIBUTION, DISTRIBUTION_BASELINE, data_mode)
+            fields = build_fields(selected)
+            if not fields:
+                raise ValueError("No diagnostic or distribution fields selected")
+
+            sample_ids = [int(i) for i in selected.input[SAMPLE_DIM].values]
+            primary_ids = (
+                [_resolve_member_position(len(sample_ids))] if all_background else sample_ids
+            )
+
+            with timing(f"{s.var_fc}/{leadtime}/{split} all field statistics"):
+                stats = collect_field_stats(fields=fields, space=space, split=split, leadtime=leadtime)
+            stats["background_only"] = ~stats[SAMPLE_DIM].isin(primary_ids)
+
+            # Metrics library still receives one map per initialization. Only
+            # the outer orchestration loops over members; no realization
+            # reduction can silently turn all-member performance into a mean.
+            metric_df = None
+            if need_performance:
+                performance_fields = (
+                    selected if NORMALIZED_DISTRIBUTION == PERFORMANCE_METRICS_NORMALIZED
+                    and DISTRIBUTION_BASELINE == PERFORMANCE_BASELINE
+                    and data_mode == performance_mode
+                    else fields_for_baseline(PERFORMANCE_METRICS_NORMALIZED, PERFORMANCE_BASELINE, performance_mode)
                 )
-
-        if not NORMALIZED_DISTRIBUTION or (need_performance and not PERFORMANCE_METRICS_NORMALIZED):
-            with timing(f"{s.var_fc}/{leadtime}/{split} physical data loading"):
-                physical = get_physical_fields(
-                    s=s,
-                    time_range=split,
-                    wanted_leadtimes=[leadtime],
-                    interpolate=INTERPOLATE_ANALYSIS,
-                    build_analysis=BUILD_ANALYSIS,
-                )
-
-                if physical.corrected is None:
-                    raise ValueError("MLFC dataset is required")
-
-                # If comparing one normalized neural member against physical performance, evaluate that same member rather than its ensemble
-                if NEURAL_MEMBER is not None:
-                    if "neural_member" in physical.corrected.dims:
-                        physical.corrected = physical.corrected.sel(
-                            neural_member=NEURAL_MEMBER,
-                            drop=True,
+                performance_ids = [int(i) for i in performance_fields.input[SAMPLE_DIM].values]
+                if performance_mode != "mean" and performance_ids != primary_ids:
+                    raise ValueError("Diagnostic and performance sample identifiers differ")
+                metric_frames = []
+                with timing(f"{s.var_fc}/{leadtime}/{split} performance metrics"):
+                    for sample_id in performance_ids:
+                        print(f"Calculating {PERFORMANCE_METRIC} improvement: sample={sample_id}", flush=True)
+                        single = map_evaluation_fields(
+                            performance_fields,
+                            lambda da: da.sel({SAMPLE_DIM: sample_id}, drop=True),
                         )
-                    elif s.neural_ensemble:
-                        raise ValueError("Physical predictions have no neural_member dimension")
+                        metric_fc, metric_an, metric_mlfc = metric_datasets(s, single, leadtime)
+                        part = get_metric_improvement_timeseries(
+                            s=s, baseline=metric_fc, target=metric_an, corrected=metric_mlfc,
+                            leadtime=leadtime, metric=PERFORMANCE_METRIC,
+                            improvement_unit=PERFORMANCE_IMPROVEMENT_UNIT,
+                            period_reference=PERFORMANCE_REFERENCE_TIME_PERIOD,
+                        )
+                        part["performance_sample_within_init"] = sample_id
+                        part[SAMPLE_DIM] = sample_id
+                        metric_frames.append(part)
 
-                physical = Fields(
-                    input=subset_diagnostic_dataset_region(physical.input, LAT_RANGE, LON_RANGE),
-                    target=subset_diagnostic_dataset_region(physical.target, LAT_RANGE, LON_RANGE),
-                    corrected=subset_diagnostic_dataset_region(physical.corrected, LAT_RANGE, LON_RANGE),
-                )
-
-        fields = build_fields(normalized if NORMALIZED_DISTRIBUTION else physical)
-        if not fields:
-            raise ValueError("No diagnostic or distribution fields selected")
-        template = next(iter(fields.values())).to_dataset(name="diagnostic_field")
-
-        # ------------------------------------------------------------
-        # Field and reference (target) statistics
-        # ------------------------------------------------------------
-
-        with timing(f"{s.var_fc}/{leadtime}/{split} all field statistics"):
-            stats = collect_field_stats(
-                fields=fields,
-                space=space,
-                split=split,
-                leadtime=leadtime,
-            )
-
-        # ------------------------------------------------------------
-        # Metric performance (shared between plot families)
-        # ------------------------------------------------------------
-
-        metric_df = None
-        if (COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS) and split == PERFORMANCE_SPLIT:
-            print(
-                "Calculating "
-                f"{'normalized ' if PERFORMANCE_METRICS_NORMALIZED else ''}"
-                f"{PERFORMANCE_METRIC} improvement in split={split}..."
-            )
-
-            with timing(f"{s.var_fc}/{leadtime}/{split} performance metrics"):
-                metric_fc, metric_an, metric_mlfc = (
-                    metric_datasets(
-                        s, normalized if PERFORMANCE_METRICS_NORMALIZED else physical,
-                        leadtime,
+                metric_df = pd.concat(metric_frames, ignore_index=True)
+                if performance_mode == "mean" and REALIZATION_MODE != "mean":
+                    # Explicit override: all plotted members at one time share
+                    # the same ensemble-mean score. Keep the actual score's ID.
+                    metric_df = pd.concat(
+                        [metric_df.assign(**{SAMPLE_DIM: i}) for i in primary_ids],
+                        ignore_index=True,
                     )
+                stats = add_metric_performance(stats, metric_df)
+
+            if NORMALIZED_DISTRIBUTION and ds is not None:
+                stats["normalized_source"] = ds.attrs.get(
+                    "normalized_source", "saved" if NORMALIZED_SOURCE != "reconstructed" else "reconstructed"
                 )
-                metric_df = get_metric_improvement_timeseries(
-                    s=s,
-                    baseline=metric_fc,
-                    target=metric_an,
-                    corrected=metric_mlfc,
-                    leadtime=leadtime,
-                    metric=PERFORMANCE_METRIC,
-                    improvement_unit=PERFORMANCE_IMPROVEMENT_UNIT,
-                    period_reference=PERFORMANCE_REFERENCE_TIME_PERIOD,
-                )
+                stats["neural_member"] = NEURAL_MEMBER
+            stats["distribution_baseline"] = DISTRIBUTION_BASELINE
+            stats["performance_baseline"] = PERFORMANCE_BASELINE
+            stats["realization_mode"] = REALIZATION_MODE
+            stats["performance_realization_mode"] = performance_mode
+            frames.append(stats)
 
-            stats = add_metric_performance(
-                stats,
-                metric_df,
-            )
-
-        if normalized is not None:
-            stats["normalized_source"] = ds.attrs.get(
-                "normalized_source", "saved" if NORMALIZED_SOURCE != "reconstructed" else "reconstructed"
-            )
-            stats["neural_member"] = NEURAL_MEMBER
-
-        frames.append(stats)
-
-        if PLOT_DIAGNOSTIC_SCATTERS and split in SCATTER_SPLITS:
-            # The existing field-statistics frame owns mean/std/skewness/kurtosis
-            # Only compute the supplementary pairwise/laplacian diagnostics here
-            if any(m in PAIRWISE_METRICS or m in {"rms_laplacian", "mean_abs_laplacian"}
-                   for m in DIAGNOSTIC_METRICS):
-                extra_df = get_diagnostic_timeseries(
-                    fields=fields, template=template,
-                )
-            else:
-                extra_df = pd.DataFrame({"time": pd.to_datetime(template[template.earthml.guessed_dims.time].values)})
-
-            if metric_df is not None:
-                extra_df = extra_df.merge(
-                    metric_df[["time", "metric_improvement"]],
-                    on="time", how="left", validate="one_to_one",
-                )
-            extra_df["split"] = split
-
-            if any(m in SPECTRAL_METRICS for m in DIAGNOSTIC_METRICS) or PLOT_SPECTRAL_WAVENUMBER_CORRELATION:
-                with timing(f"{s.var_fc}/{leadtime}/{split} spectral metrics"):
-                    scalar_spectral, radial_spectral = get_spectral_metrics(
-                        fields=fields,
-                        template=template,
-                        leadtime=leadtime,
-                    )
-
-                if not scalar_spectral.empty:
-                    extra_df = extra_df.merge(scalar_spectral, on="time", how="left", validate="one_to_one")
-
-                if not radial_spectral.empty:
+            if PLOT_DIAGNOSTIC_SCATTERS and split in SCATTER_SPLITS:
+                for sample_id in primary_ids:
+                    # Only primary samples, never the optional background-only
+                    # members, enter performance and spectral diagnostics.
+                    sample_fields = {name: da.sel({SAMPLE_DIM: sample_id}, drop=True) for name, da in fields.items()}
+                    template = next(iter(sample_fields.values())).to_dataset(name="diagnostic_field")
+                    if any(m in PAIRWISE_METRICS or m in {"rms_laplacian", "mean_abs_laplacian"}
+                           for m in DIAGNOSTIC_METRICS):
+                        extra_df = get_diagnostic_timeseries(fields=sample_fields, template=template)
+                    else:
+                        time_dim = template.earthml.guessed_dims.time
+                        extra_df = pd.DataFrame({"time": pd.to_datetime(template[time_dim].values)})
+                    extra_df[SAMPLE_DIM] = sample_id
                     if metric_df is not None:
-                        radial_spectral = radial_spectral.merge(
-                            metric_df[["time", "metric_improvement"]],
-                            on="time", how="left", validate="many_to_one",
-                        )
+                        extra_df = extra_df.merge(metric_df, on=SAMPLE_KEYS, how="left", validate="one_to_one")
+                    extra_df["split"] = split
+                    extra_df["distribution_baseline"] = DISTRIBUTION_BASELINE
+                    extra_df["performance_baseline"] = PERFORMANCE_BASELINE
+                    extra_df["realization_mode"] = REALIZATION_MODE
+                    extra_df["performance_realization_mode"] = performance_mode
 
-                    radial_spectral["split"] = split
-                    spectral_frames.append(radial_spectral)
+                    if any(m in SPECTRAL_METRICS for m in DIAGNOSTIC_METRICS) or PLOT_SPECTRAL_WAVENUMBER_CORRELATION:
+                        with timing(f"{s.var_fc}/{leadtime}/{split}/sample={sample_id} spectral metrics"):
+                            scalar_spectral, radial_spectral = get_spectral_metrics(
+                                fields=sample_fields, template=template, leadtime=leadtime,
+                            )
+                        if not scalar_spectral.empty:
+                            scalar_spectral[SAMPLE_DIM] = sample_id
+                            extra_df = extra_df.merge(scalar_spectral, on=SAMPLE_KEYS, how="left", validate="one_to_one")
+                        if not radial_spectral.empty:
+                            radial_spectral[SAMPLE_DIM] = sample_id
+                            if metric_df is not None:
+                                radial_spectral = radial_spectral.merge(
+                                    metric_df, on=SAMPLE_KEYS, how="left", validate="many_to_one",
+                                )
+                            radial_spectral["split"] = split
+                            radial_spectral["distribution_baseline"] = DISTRIBUTION_BASELINE
+                            radial_spectral["performance_baseline"] = PERFORMANCE_BASELINE
+                            radial_spectral["realization_mode"] = REALIZATION_MODE
+                            radial_spectral["performance_realization_mode"] = performance_mode
+                            spectral_frames.append(radial_spectral)
+                    diagnostic_frames.append(extra_df)
+        finally:
+            if ds is not None:
+                ds.close()
 
-            diagnostic_frames.append(extra_df)
-
-        if ds is not None:
-            ds.close()
-
-    stats = pd.concat(frames, ignore_index=True)
-
+    stats = pool_global_field_stats(pd.concat(frames, ignore_index=True))
     if "train" in DISTRIBUTION_SPLIT_RANGE and (
-        any(q.endswith(("_zscore", "_abs_zscore")) for q in DISTRIBUTION_QUANTITIES)
-        or any(m in ZSCORE_METRICS for m in DIAGNOSTIC_METRICS)
+        (PLOT_DISTRIBUTIONS and any(q.endswith(("_zscore", "_abs_zscore")) for q in DISTRIBUTION_QUANTITIES))
+        or (PLOT_DIAGNOSTIC_SCATTERS and any(m in ZSCORE_METRICS for m in DIAGNOSTIC_METRICS))
     ):
         with timing(f"{s.var_fc}/{leadtime} training z-scores"):
-            stats = add_training_zscores(
-                stats,
-                quantities=(
-                    "mean",
-                    "std",
-                    "skewness",
-                    "excess_kurtosis",
-                ),
-            )
+            stats = add_training_zscores(stats, quantities=("mean", "std", "skewness", "excess_kurtosis"))
 
     return (
         stats,
@@ -1250,17 +1484,27 @@ def merge_scatter_statistics(
         for m in requested
     }
 
-    wide = rows[["split", "time", "field", *metric_columns.values()]].copy()
-    wide = wide.pivot(index=["split", "time"], columns="field", values=list(metric_columns.values()))
+    keys = ["split", *SAMPLE_KEYS]
+    wide = rows[[*keys, "field", *metric_columns.values()]].copy()
+    wide = wide.pivot(index=keys, columns="field", values=list(metric_columns.values()))
     wide.columns = [
         f"{field}_{next(k for k,v in metric_columns.items() if v == column)}"
         for column, field in wide.columns
     ]
     wide = wide.reset_index()
 
-    return diagnostics.merge(wide, on=["split", "time"], how="left", validate="one_to_one")
+    return diagnostics.merge(wide, on=keys, how="left", validate="one_to_one")
 
 def main() -> None:
+    if PLOT_DISTRIBUTIONS or PLOT_MEAN_STD_SCATTERS:
+        if not DISTRIBUTION_MEAN_STD_SCATTER_FIELDS or len(set(DISTRIBUTION_MEAN_STD_SCATTER_FIELDS)) != len(DISTRIBUTION_MEAN_STD_SCATTER_FIELDS):
+            raise ValueError("DISTRIBUTION_MEAN_STD_SCATTER_FIELDS must contain unique selected fields")
+    if not (PLOT_DISTRIBUTIONS or PLOT_MEAN_STD_SCATTERS or PLOT_DIAGNOSTIC_SCATTERS):
+        raise ValueError("Select at least one plot family")
+    if REALIZATION_MODE not in {"member", "all", "mean"}:
+        raise ValueError(f"Invalid {REALIZATION_MODE=}")
+    if PERFORMANCE_REALIZATION_MODE not in {"match", "mean"}:
+        raise ValueError(f"Invalid {PERFORMANCE_REALIZATION_MODE=}")
     if NORMALIZED_SOURCE not in {"saved", "reconstructed", "auto"}:
         raise ValueError(f"Unsupported NORMALIZED_SOURCE={NORMALIZED_SOURCE!r}")
 
@@ -1273,7 +1517,7 @@ def main() -> None:
             "is not in DISTRIBUTION_SPLIT_RANGE"
         )
 
-    if SHOW_DISTRIBUTION_FIT and DISTRIBUTION_FIT_SPLIT not in DISTRIBUTION_SPLIT_RANGE:
+    if PLOT_DISTRIBUTIONS and SHOW_DISTRIBUTION_FIT and DISTRIBUTION_FIT_SPLIT not in DISTRIBUTION_SPLIT_RANGE:
         raise ValueError(
             f"DISTRIBUTION_FIT_SPLIT={DISTRIBUTION_FIT_SPLIT!r} "
             "is not in DISTRIBUTION_SPLIT_RANGE"
@@ -1283,7 +1527,7 @@ def main() -> None:
         raise ValueError("DISTRIBUTION_LINE_ALPHA must be between 0 and 1")
 
     if (
-        any(
+        PLOT_DISTRIBUTIONS and any(
             quantity.endswith(("_zscore", "_abs_zscore"))
             for quantity in DISTRIBUTION_QUANTITIES
         )
@@ -1344,6 +1588,7 @@ def main() -> None:
         if NORMALIZED_DISTRIBUTION
         else "physical"
     )
+    performance_mode = REALIZATION_MODE if PERFORMANCE_REALIZATION_MODE == "match" else "mean"
 
     for s in settings:
         experiment_output = (
@@ -1352,7 +1597,8 @@ def main() -> None:
             / "plots"
             / "distribution"
             / distribution_space
-            / DISTRIBUTION_FIELD
+            / DISTRIBUTION_BASELINE
+            / f"realization_{REALIZATION_MODE}"
             / "_".join(DISTRIBUTION_SPLIT_RANGE)
             / diagnostic_region_label()
         )
@@ -1361,8 +1607,12 @@ def main() -> None:
             experiment_output = experiment_output / (
                 f"input_{INPUT_CHANNEL if INPUT_CHANNEL is not None else 0}"
                 f"_target_{TARGET_CHANNEL if TARGET_CHANNEL is not None else 0}"
-                f"_sample_{SAMPLE_WITHIN_INIT if SAMPLE_WITHIN_INIT is not None else 0}"
             )
+        if REALIZATION_MODE == "member":
+            experiment_output = experiment_output / f"sample_{SAMPLE_WITHIN_INIT if SAMPLE_WITHIN_INIT is not None else 0}"
+            if PLOT_MEAN_STD_SCATTERS:
+                background = "all" if MEAN_STD_BACKGROUND_ALL_MEMBERS else "member"
+                experiment_output = experiment_output / f"mean_std_background_{background}"
 
         # Prevent different evaluation spaces or neural members overwriting results
         if COLOR_BY_PERFORMANCE or PLOT_DIAGNOSTIC_SCATTERS:
@@ -1370,11 +1620,9 @@ def main() -> None:
                 f"normalized_{NORMALIZED_SOURCE}"
                 if PERFORMANCE_METRICS_NORMALIZED else "physical"
             )
-            experiment_output = experiment_output / f"performance_{performance_space}"
+            experiment_output = experiment_output / f"performance_{performance_space}_{performance_mode}" / PERFORMANCE_BASELINE
 
-        if NEURAL_MEMBER is not None and (
-            NORMALIZED_DISTRIBUTION or PERFORMANCE_METRICS_NORMALIZED
-        ):
+        if NEURAL_MEMBER is not None:
             experiment_output = experiment_output / f"neural_member_{NEURAL_MEMBER}"
 
         experiment_output.mkdir(
@@ -1393,9 +1641,9 @@ def main() -> None:
                     leadtime,
                 )
 
-            all_stats.append(
-                stats
-            )
+            primary_stats = get_primary_stats(stats)
+            background_stats = stats if stats["background_only"].any() else None
+            all_stats.append(primary_stats)
 
             leadtime_output = (
                 experiment_output
@@ -1407,28 +1655,29 @@ def main() -> None:
                 exist_ok=True,
             )
 
-            stats.to_csv(
-                leadtime_output
-                / "field_stats.csv",
-                index=False,
-            )
+            primary_stats.to_csv(leadtime_output / "field_stats.csv", index=False)
+            if background_stats is not None:
+                background_stats.to_csv(leadtime_output / "mean_std_background_stats.csv", index=False)
 
             with timing(f"{s.var_fc}/{leadtime} distribution characterization"):
-                distribution_params = collect_distribution_parameters(stats)
+                distribution_params = collect_distribution_parameters(primary_stats)
             if PRINT_DISTRIBUTION_SUMMARY:
                 print_distribution_summary(distribution_params)
 
-            if PLOT_DISTRIBUTIONS:
-                with timing(f"{s.var_fc}/{leadtime} distribution figures"):
-                    plot_stats(
-                        stats=stats,
-                        output_dir=leadtime_output,
-                        s=s,
-                    )
+            if PLOT_DISTRIBUTIONS or PLOT_MEAN_STD_SCATTERS:
+                for field in DISTRIBUTION_MEAN_STD_SCATTER_FIELDS:
+                    with timing(f"{s.var_fc}/{leadtime}/{field} distribution figures"):
+                        plot_stats(
+                            stats=primary_stats,
+                            output_dir=leadtime_output / field,
+                            s=s,
+                            field=field,
+                            background_stats=background_stats,
+                        )
 
             if PLOT_DIAGNOSTIC_SCATTERS and not diagnostics.empty:
                 with timing(f"{s.var_fc}/{leadtime} scatter statistics merge"):
-                    diagnostics = merge_scatter_statistics(stats, diagnostics)
+                    diagnostics = merge_scatter_statistics(primary_stats, diagnostics)
                 scatter_dir = leadtime_output / "performance_scatter"
                 scatter_dir.mkdir(exist_ok=True)
                 diagnostics.to_csv(scatter_dir / "metrics.csv", index=False)
@@ -1463,7 +1712,7 @@ def main() -> None:
                                         if not correlation_df.empty:
                                             correlation_df.to_csv(scatter_dir / f"{split}_{field_name}_spearman_vs_wavenumber.csv", index=False)
 
-            print_summary(stats)
+            print_summary(primary_stats)
 
             distribution_params.to_csv(
                 leadtime_output / "distribution_parameters.csv",
@@ -1492,62 +1741,27 @@ class FieldStats(TypedDict):
     std_values: xr.DataArray
     skewness_values: xr.DataArray
     excess_kurtosis_values: xr.DataArray
-    min: float
-    max: float
-    mean: float
-    std: float
+    valid_count: xr.DataArray
+
 
 def compute_stats(
     da: xr.DataArray,
     spatial_dims: tuple[str, str],
 ) -> FieldStats:
+    da = da.where(np.isfinite(da))
     mean = da.mean(dim=spatial_dims, skipna=True)
     std = da.std(dim=spatial_dims, skipna=True, ddof=0)
-
     z = (da - mean) / std.where(std > 1e-12)
-
-    skewness = (z ** 3).mean(
-        dim=spatial_dims,
-        skipna=True,
-    )
-
-    excess_kurtosis = (z ** 4).mean(
-        dim=spatial_dims,
-        skipna=True,
-    ) - 3
-
     return {
-        # Per-sample
-        "min_values": da.min(
-            dim=spatial_dims,
-            skipna=True,
-        ),
-        "max_values": da.max(
-            dim=spatial_dims,
-            skipna=True,
-        ),
+        "min_values": da.min(dim=spatial_dims, skipna=True),
+        "max_values": da.max(dim=spatial_dims, skipna=True),
         "mean_values": mean,
         "std_values": std,
-        "skewness_values": skewness,
-        "excess_kurtosis_values": excess_kurtosis,
-
-        # Scalar
-        "min": float(
-            da.min(skipna=True).values
-        ),
-        "max": float(
-            da.max(skipna=True).values
-        ),
-        "mean": float(
-            da.mean(skipna=True).values
-        ),
-        "std": float(
-            da.std(
-                skipna=True,
-                ddof=0,
-            ).values
-        ),
+        "skewness_values": (z ** 3).mean(dim=spatial_dims, skipna=True),
+        "excess_kurtosis_values": (z ** 4).mean(dim=spatial_dims, skipna=True) - 3,
+        "valid_count": da.count(dim=spatial_dims),
     }
+
 
 def collect_field_stats(
     fields: dict[str, xr.DataArray],
@@ -1556,133 +1770,81 @@ def collect_field_stats(
     split: str,
     leadtime: int,
 ) -> pd.DataFrame:
-    # Common info
-    ref_field = next(iter(fields.values()))
-
-    ref_time_dim = ref_field.earthml.guessed_dims.time
-    ref_times = pd.to_datetime(
-        ref_field[ref_time_dim].values
-    )
-
+    """One row per (initialization, sample, field); spatial reductions only."""
+    ref = next(iter(fields.values()))
+    ref_time_dim = ref.earthml.guessed_dims.time
+    if ref_time_dim is None or SAMPLE_DIM not in ref.dims:
+        raise ValueError("Expected initialization and sample dimensions")
+    ref_times = pd.to_datetime(ref[ref_time_dim].values)
+    sample_ids = np.asarray(ref[SAMPLE_DIM].values, dtype=int)
+    if not ref_times.is_unique or not pd.Index(sample_ids).is_unique:
+        raise ValueError("Expected unique time and sample coordinates")
+    times = ref_times.repeat(len(sample_ids))
     common_frame = pd.DataFrame({
-        "space": space,
-        "split": split,
-        "leadtime": leadtime,
-        "sample": np.arange(len(ref_times)),
-        "time": ref_times,
-        "channel": 0,
-        "month": ref_times.month,
+        "space": space, "split": split, "leadtime": leadtime,
+        "sample": np.arange(len(times)), "time": times,
+        SAMPLE_DIM: np.tile(sample_ids, len(ref_times)),
+        "channel": 0, "month": times.month,
     })
 
-    # Per-field stats
     frames = []
-    for field_name in fields.keys():
-        field = fields[field_name]
-
+    for field_name, field in fields.items():
         time_dim = field.earthml.guessed_dims.time
         lat_dim = field.earthml.guessed_dims.latitude
         lon_dim = field.earthml.guessed_dims.longitude
+        if time_dim is None or lat_dim is None or lon_dim is None or SAMPLE_DIM not in field.dims:
+            raise ValueError(f"Missing required dimensions for {field_name!r}: {field.dims}")
+        if not np.array_equal(pd.to_datetime(field[time_dim].values), ref_times):
+            raise ValueError(f"Time coordinates do not match for {field_name!r}")
+        if not np.array_equal(field[SAMPLE_DIM].values, sample_ids):
+            raise ValueError(f"Sample coordinates do not match for {field_name!r}")
 
-        if time_dim is None:
-            raise ValueError(
-                "Could not determine time dimension of field."
-            )
-
-        if lat_dim is None or lon_dim is None:
-            raise ValueError(
-                "Could not determine spatial dimensions of field."
-            )
-
-        times = pd.to_datetime(
-            field[time_dim].values
-        )
-
-        if not np.array_equal(times, ref_times):
-            raise ValueError(
-                f"Time coordinates do not match for field {field_name!r}"
-            )
-
-        required_dims = {
-            time_dim,
-            lat_dim,
-            lon_dim,
-        }
-
-        squeeze_dims = [
-            dim
-            for dim in field.dims
-            if dim not in required_dims
-            and field.sizes[dim] == 1
-        ]
-
-        field = field.squeeze(
-            dim=squeeze_dims,
-            drop=True,
-        )
-
-        extra_dims = [
-            dim
-            for dim in field.dims
-            if dim not in {
-                time_dim,
-                lat_dim,
-                lon_dim,
-            }
-        ]
-
-        if extra_dims:
-            raise ValueError(
-                "Field contains unsupported dimensions after "
-                f"alignment: {field.dims}. "
-                f"Extra dimensions: {extra_dims}"
-            )
-
-        spatial_dims = (
-            lat_dim,
-            lon_dim,
-        )
+        required_dims = {time_dim, SAMPLE_DIM, lat_dim, lon_dim}
+        field = field.squeeze(dim=[d for d in field.dims if d not in required_dims and field.sizes[d] == 1], drop=True)
+        if set(field.dims) != required_dims:
+            raise ValueError(f"Unsupported dimensions for {field_name!r}: {field.dims}")
 
         with timing(f"{split}/{field_name} compute_stats"):
-            field_stats = compute_stats(field, spatial_dims)
-
-        times = pd.to_datetime(
-            field[time_dim].values
-        )
-
+            field_stats = xr.Dataset(compute_stats(field, (lat_dim, lon_dim))).compute()
         frame = common_frame.copy()
-
         frame["field"] = field_name
         if space == "normalized":
             frame["source_channel"] = (INPUT_CHANNEL or 0) if field_name == "input" else (TARGET_CHANNEL or 0)
-            frame["sample_within_init"] = SAMPLE_WITHIN_INIT or 0
-
-        # Per-sample statistics (to_numpy may trigger lazy computation)
-        with timing(f"{split}/{field_name} materialize per-sample stats"):
-            for statistic in (
-                "min",
-                "max",
-                "mean",
-                "std",
-                "skewness",
-                "excess_kurtosis",
-            ):
-                frame[f"{statistic}_values"] = (
-                    field_stats[f"{statistic}_values"]
-                    .transpose(time_dim)
-                    .to_numpy()
-                )
-    
-        # Whole-split statistics
-        for statistic in ("min", "max", "mean", "std"):
-            frame[statistic] = field_stats[statistic]
-
+        for name, da in field_stats.data_vars.items():
+            frame[name] = da.transpose(time_dim, SAMPLE_DIM).to_numpy().reshape(-1)
         frames.append(frame)
+    return pd.concat(frames, ignore_index=True)
 
-    return pd.concat(
-        frames,
-        axis=0,
-        ignore_index=True,
-    )
+
+def pool_global_field_stats(stats: pd.DataFrame) -> pd.DataFrame:
+    """Combine spatial moments across the selected maps using valid grid counts.
+
+    This is the population std over all valid grid cells, not the mean of
+    per-map stds. Recompute for the primary subset when background is larger.
+    """
+    stats = stats.copy()
+    for column in ("min", "max", "mean", "std"):
+        stats[column] = np.nan
+    for _, group in stats.groupby(["space", "split", "leadtime", "field", "channel"], sort=False):
+        counts = group["valid_count"].to_numpy(dtype=float)
+        means = group["mean_values"].to_numpy(dtype=float)
+        stds = group["std_values"].to_numpy(dtype=float)
+        valid = (counts > 0) & np.isfinite(means) & np.isfinite(stds)
+        if not valid.any():
+            continue
+        mean = float(np.average(means[valid], weights=counts[valid]))
+        variance = float(np.average(stds[valid] ** 2 + (means[valid] - mean) ** 2, weights=counts[valid]))
+        stats.loc[group.index, ["min", "max", "mean", "std"]] = (
+            group["min_values"].min(), group["max_values"].max(), mean, np.sqrt(variance),
+        )
+    return stats
+
+
+def get_primary_stats(stats: pd.DataFrame) -> pd.DataFrame:
+    """Exclude extra mean-std background members from every other plot family."""
+    if not stats["background_only"].any():
+        return stats
+    return pool_global_field_stats(stats.loc[~stats["background_only"]].copy())
 
 # ============================================================================
 # Performance
@@ -1692,7 +1854,7 @@ def add_metric_performance(
     stats: pd.DataFrame,
     metric_df: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Attach metric improvement to matching timestamps in this split."""
+    """Attach metric improvement to matching initialization/member pairs."""
     stats = stats.copy()
     stats["time"] = pd.to_datetime(
         stats["time"]
@@ -1705,7 +1867,7 @@ def add_metric_performance(
 
     result = stats.merge(
         metric_df,
-        on="time",
+        on=SAMPLE_KEYS,
         how="left",
         validate="many_to_one",
     )
@@ -1782,7 +1944,7 @@ def add_training_zscores(
     for (field, space, channel, leadtime), group in stats.groupby(
         ["field", "space", "channel", "leadtime"]
     ):
-        train = group[group["split"] == "train"]
+        train = group[(group["split"] == "train") & ~group["background_only"]]
 
         for quantity in quantities:
             column = f"{quantity}_values"
@@ -1917,7 +2079,7 @@ def add_performance_colorbar(
 
     cbar.set_label(
         f"{PERFORMANCE_METRIC.upper()} "
-        f"improvement ({unit})"
+        f"improvement ({unit}) vs {PERFORMANCE_BASELINE}"
     )
 
 def annotate_nonoverlapping(
@@ -2965,6 +3127,8 @@ def plot_distribution(
                 timestep_rows = channel_df[
                     (channel_df["split"] == split)
                     & (channel_df["time"] == time)
+                    & (channel_df[SAMPLE_DIM] == row[SAMPLE_DIM])
+                    & (channel_df["split"] == row["split"])
                 ]
 
                 if timestep_rows.empty:
@@ -3233,7 +3397,7 @@ def plot_distribution(
 
     ax.set_title(
         f"{space} {field} distribution "
-        f"({quantity}) {title_suffix}\n"
+        f"({quantity}, {REALIZATION_MODE}) {title_suffix}\n"
         + " · ".join(summary_parts)
     )
 
@@ -3424,6 +3588,8 @@ def plot_mean_vs_std(
                 timestep_rows = channel_df[
                     (channel_df["split"] == split)
                     & (channel_df["time"] == time)
+                    & (channel_df[SAMPLE_DIM] == row[SAMPLE_DIM])
+                    & (channel_df["split"] == row["split"])
                 ]
 
                 if timestep_rows.empty:
@@ -3569,8 +3735,9 @@ def plot_mean_vs_std(
 
     ax.set_title(
         f"{space} {field} field: "
-        "mean vs standard deviation "
+        f"mean vs standard deviation ({REALIZATION_MODE}) "
         f"{title_suffix}"
+        + ("\nAll-member background" if channel_df["background_only"].any() else "")
     )
 
     # ------------------------------------------------------------
@@ -3599,7 +3766,9 @@ def plot_mean_vs_std(
 def plot_monthly_stats(
     stats: pd.DataFrame,
     output_dir: Path,
+    field: FieldName,
     points_to_annotate: pd.DataFrame | None = None,
+    background_stats: pd.DataFrame | None = None,
 ) -> None:
     monthly_output = output_dir / "monthly"
 
@@ -3646,10 +3815,10 @@ def plot_monthly_stats(
             if channel_stats.empty:
                 continue
 
-            for quantity in DISTRIBUTION_QUANTITIES:
+            for quantity in DISTRIBUTION_QUANTITIES if PLOT_DISTRIBUTIONS else ():
                 plot_distribution(
                     month_stats,
-                    field=DISTRIBUTION_FIELD,
+                    field=field,
                     space=space,
                     quantity=quantity,
                     channel=channel,
@@ -3666,22 +3835,27 @@ def plot_monthly_stats(
                     points_to_annotate=points_to_annotate,
                 )
 
-            plot_mean_vs_std(
-                month_stats,
-                field=DISTRIBUTION_FIELD,
-                space=space,
-                channel=channel,
-                title_suffix=title_suffix,
-                output_path=(
-                    month_dir
-                    / (
-                        f"channel_{channel}"
-                        f"_{PERFORMANCE_METRIC}_color_encoding"
-                        "_mean_vs_std.png"
-                    )
-                ),
-                points_to_annotate=points_to_annotate,
-            )
+            if PLOT_MEAN_STD_SCATTERS:
+                scatter_month = (
+                    month_stats if background_stats is None
+                    else background_stats.loc[background_stats["month"] == month]
+                )
+                plot_mean_vs_std(
+                    scatter_month,
+                    field=field,
+                    space=space,
+                    channel=channel,
+                    title_suffix=title_suffix,
+                    output_path=(
+                        month_dir
+                        / (
+                            f"channel_{channel}"
+                            f"_{PERFORMANCE_METRIC}_color_encoding"
+                            "_mean_vs_std.png"
+                        )
+                    ),
+                    points_to_annotate=points_to_annotate,
+                )
 
 # ============================================================================
 # All plots
@@ -3691,6 +3865,8 @@ def plot_stats(
     stats: pd.DataFrame,
     output_dir: Path,
     s: Settings,
+    field: FieldName,
+    background_stats: pd.DataFrame | None = None,
 ) -> None:
     output_dir.mkdir(
         parents=True,
@@ -3737,23 +3913,20 @@ def plot_stats(
         )
 
         manual = stats.loc[
-            (stats["field"] == DISTRIBUTION_FIELD)
+            (stats["field"] == field)
             & stats["split"].isin(DISTRIBUTION_SPLIT_RANGE)
             & pd.to_datetime(stats["time"]).isin(selected_dates)
         ].copy()
 
-        manual = manual.drop_duplicates(subset=["split", "time"])
+        keys = ["split", *SAMPLE_KEYS]
+        manual = manual.drop_duplicates(subset=keys)
+        manual["_annotation_label"] = pd.to_datetime(manual["time"]).dt.strftime(ANNOTATION_DATE_FORMAT)
+        if REALIZATION_MODE == "all":
+            manual["_annotation_label"] += " r" + manual[SAMPLE_DIM].astype(str)
 
-        manual["_annotation_label"] = (
-            pd.to_datetime(manual["time"])
-            .dt.strftime(ANNOTATION_DATE_FORMAT)
-        )
-
-        # Avoid duplicating automatically annotated timesteps.
+        # Avoid duplicating an automatically annotated time/member pair.
         manual = manual.loc[
-            ~pd.to_datetime(manual["time"]).isin(
-                pd.to_datetime(extrema["time"])
-            )
+            ~pd.MultiIndex.from_frame(manual[keys]).isin(pd.MultiIndex.from_frame(extrema[keys]))
         ]
 
         extrema = pd.concat(
@@ -3766,11 +3939,11 @@ def plot_stats(
     # ------------------------------------------------------------
 
     for channel in channels:
-        for quantity in DISTRIBUTION_QUANTITIES:
+        for quantity in DISTRIBUTION_QUANTITIES if PLOT_DISTRIBUTIONS else ():
             plot_distribution(
                 stats,
                 quantity=quantity,
-                field=DISTRIBUTION_FIELD,
+                field=field,
                 space=space,
                 channel=channel,
                 title_suffix=s.var_fc,
@@ -3782,22 +3955,23 @@ def plot_stats(
                 points_to_annotate=extrema,
             )
 
-        plot_mean_vs_std(
-            stats,
-            field=DISTRIBUTION_FIELD,
-            space=space,
-            channel=channel,
-            title_suffix=s.var_fc,
-            output_path=(
-                output_dir
-                / (
-                    f"channel_{channel}"
-                    f"_{PERFORMANCE_METRIC}_color_encoding"
-                    "_mean_vs_std.png"
-                )
-            ),
-            points_to_annotate=extrema,
-        )
+        if PLOT_MEAN_STD_SCATTERS:
+            plot_mean_vs_std(
+                stats if background_stats is None else background_stats,
+                field=field,
+                space=space,
+                channel=channel,
+                title_suffix=s.var_fc,
+                output_path=(
+                    output_dir
+                    / (
+                        f"channel_{channel}"
+                        f"_{PERFORMANCE_METRIC}_color_encoding"
+                        "_mean_vs_std.png"
+                    )
+                ),
+                points_to_annotate=extrema,
+            )
 
     # ------------------------------------------------------------
     # Monthly
@@ -3807,6 +3981,9 @@ def plot_stats(
         plot_monthly_stats(
             stats,
             output_dir,
+            field=field,
+            points_to_annotate=extrema,
+            background_stats=background_stats,
         )
 
 # ============================================================================
@@ -4855,24 +5032,16 @@ def plot_diagnostic_vs_performance(
     title_suffix: str = "",
 ) -> None:
     """Scatter one scalar timestep diagnostic against metric improvement."""
-    required_columns = {
-        "time",
-        "metric_improvement",
-        diagnostic,
-    }
+    required_columns = {"split", *SAMPLE_KEYS, "metric_improvement", diagnostic}
 
     if not required_columns.issubset(metrics_df.columns):
         return
 
     df = (
         metrics_df[
-            [
-                "time",
-                "metric_improvement",
-                diagnostic,
-            ]
+            ["split", *SAMPLE_KEYS, "metric_improvement", diagnostic]
         ]
-        .drop_duplicates(subset="time")
+        .drop_duplicates(subset=["split", *SAMPLE_KEYS])
         .copy()
     )
 
@@ -4925,7 +5094,7 @@ def plot_diagnostic_vs_performance(
             nan_policy="omit",
         )
         rho = float(correlation.statistic)
-        p_value = float(correlation.pvalue)
+        p_value = float(correlation.pvalue) if REALIZATION_MODE != "all" else np.nan
 
     correlation_lines = [f"n = {len(df)}"]
     if np.isfinite(rho):
@@ -4954,7 +5123,7 @@ def plot_diagnostic_vs_performance(
 
     for _, row in extrema.iterrows():
         time = pd.Timestamp(row["time"])
-        point = df[df["time"] == time]
+        point = df[(df["time"] == time) & (df[SAMPLE_DIM] == row[SAMPLE_DIM]) & (df["split"] == row["split"])]
         if point.empty:
             continue
 
@@ -4996,10 +5165,10 @@ def plot_diagnostic_vs_performance(
     ax.set_ylabel(
         f"{"Normalized " if PERFORMANCE_METRICS_NORMALIZED else ""}"
         f"{PERFORMANCE_METRIC.upper()} "
-        f"improvement ({PERFORMANCE_IMPROVEMENT_UNIT})"
+        f"improvement ({PERFORMANCE_IMPROVEMENT_UNIT}) vs {PERFORMANCE_BASELINE}"
     )
     ax.set_title(
-        f"Performance vs {diagnostic_label(diagnostic)}"
+        f"Performance vs {diagnostic_label(diagnostic)} ({DISTRIBUTION_BASELINE})"
         f"{title_suffix}\n"
         f"{" · ".join(correlation_lines)}"
     )
@@ -5019,12 +5188,7 @@ def plot_spearman_vs_spatial_wavenumber(
     Plot Spearman correlation between normalized radial-bin power fraction
     and performance as a function of normalized spatial wavenumber.
     """
-    required = {
-        "time",
-        "wavenumber",
-        "power_fraction",
-        "metric_improvement",
-    }
+    required = {*SAMPLE_KEYS, "wavenumber", "power_fraction", "metric_improvement"}
 
     if spectral_df.empty or not required.issubset(spectral_df.columns):
         return pd.DataFrame()
@@ -5034,11 +5198,11 @@ def plot_spearman_vs_spatial_wavenumber(
     if df.empty:
         return pd.DataFrame()
 
-    # If one initialization corresponds to multiple dataset samples, average
-    # their spectral power before correlating so each timestep counts once
+    # Keep every member separate. Combine only repeated rows of the same
+    # initialization/member/wavenumber bin.
     df = (
         df.groupby(
-            ["time", "wavenumber"],
+            [*SAMPLE_KEYS, "wavenumber"],
             as_index=False,
         )
         .agg(
@@ -5069,7 +5233,7 @@ def plot_spearman_vs_spatial_wavenumber(
                 nan_policy="omit",
             )
             rho = float(correlation.statistic)
-            p_value = float(correlation.pvalue)
+            p_value = float(correlation.pvalue) if REALIZATION_MODE != "all" else np.nan
 
         rows.append({
             "wavenumber": float(wavenumber),
@@ -5135,7 +5299,7 @@ def plot_spearman_vs_spatial_wavenumber(
     )
 
     ax.set_title(
-        f"{PERFORMANCE_METRIC.upper()} improvement vs spatial wavenumber"
+        f"{PERFORMANCE_METRIC.upper()} improvement vs spatial wavenumber\n{DISTRIBUTION_BASELINE} / {PERFORMANCE_BASELINE}"
         f"{title_suffix}"
     )
 
@@ -5187,13 +5351,9 @@ def print_diagnostic_summary(
 
         diagnostic_perf = (
             metrics_df[
-                [
-                    "time",
-                    "metric_improvement",
-                    diagnostic,
-                ]
+                [*SAMPLE_KEYS, "metric_improvement", diagnostic]
             ]
-            .drop_duplicates(subset="time")
+            .drop_duplicates(subset=SAMPLE_KEYS)
             .replace(
                 [np.inf, -np.inf],
                 np.nan,
@@ -5217,10 +5377,9 @@ def print_diagnostic_summary(
                 nan_policy="omit",
             )
 
-            line += (
-                f"rho={float(correlation.statistic):.4f}, "
-                f"p={float(correlation.pvalue):.4g}"
-            )
+            line += f"rho={float(correlation.statistic):.4f}"
+            if REALIZATION_MODE != "all":
+                line += f", p={float(correlation.pvalue):.4g}"
         else:
             line += "insufficient variation"
 
@@ -5273,15 +5432,10 @@ def print_summary(
         test_perf = (
             stats.loc[
                 stats["split"] == "test",
-                [
-                    "time",
-                    "metric_improvement",
-                ],
+                [*SAMPLE_KEYS, "metric_improvement"],
             ]
             .dropna()
-            .drop_duplicates(
-                subset="time"
-            )
+            .drop_duplicates(subset=SAMPLE_KEYS)
         )
 
         if not test_perf.empty:
