@@ -72,8 +72,8 @@ OUTPUT_ROOT = Path(
 
 REGENERATE_PLOTS = True
 BUILD_ANALYSIS = True
-# INTERPOLATE = True # seasonal
-INTERPOLATE = False # weather
+INTERPOLATE = True # seasonal
+# INTERPOLATE = False # weather
 
 NORMALIZED = True
 
@@ -81,7 +81,7 @@ NORMALIZED_SOURCE: Literal[
     "saved",
     "reconstructed",
     "auto",
-] = "reconstructed"
+] = "auto"
 
 ALLOW_NORMALIZER_REFIT = True
 
