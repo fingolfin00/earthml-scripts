@@ -103,7 +103,11 @@ REGENERATE_PLOTS = True
 
 PLOT_PHYSICAL_MEMBERS = False
 PLOT_PHYSICAL_SPREAD = False
-PHYSICAL_SPREAD = "std"
+PHYSICAL_SPREAD = "std" # "std" or "minmax"
+
+PHYSICAL_MEMBER_ALPHA = 0.25
+PHYSICAL_MEMBER_LINEWIDTH = 0.6
+PHYSICAL_MEMBER_LINESTYLE = "-"
 
 # ==========================================================
 # Neural ensemble
@@ -112,9 +116,11 @@ PHYSICAL_SPREAD = "std"
 PLOT_NEURAL_MEMBERS = False
 PLOT_NEURAL_SPREAD = False
 NEURAL_SPREAD = "minmax"
+
 NEURAL_SPREAD_ALPHA = 0.18
 NEURAL_MEMBER_ALPHA = 0.35
 NEURAL_MEMBER_LINEWIDTH = 0.7
+NEURAL_MEMBER_LINESTYLE = "-"
 
 # ==========================================================
 # Plot settings
@@ -127,11 +133,28 @@ PLOT_LEGEND = True
 TIMESERIES_ZERO_LINE = True
 TIMESERIES_MEAN_LINE = True
 
-TITLE_SIZE = None
-LABEL_SIZE = None
-TICK_SIZE = None
+TITLE_SIZE = 30
+LABEL_SIZE = 30
+TICK_SIZE = 25
 FIGSIZE = (16, 8)
 DPI = 300
+
+MODEL_COLORS = {
+    "fc": "tab:blue",
+    "mlfc": "tab:green",
+    "clim-fc": "tab:orange",
+}
+
+MODEL_LINESTYLES = {
+    "fc": "-",
+    "mlfc": "-",
+    "clim-fc": "--",
+}
+
+TIMESERIES_LINEWIDTH = 2.5
+
+TIMESERIES_MEAN_LINEWIDTH = 1.5
+TIMESERIES_MEAN_LINESTYLE = "--"
 
 # ==========================================================
 # Absolute timeseries configuration
@@ -182,8 +205,8 @@ EXTREMA_PERIODS: tuple[
     "test",
 )
 
-EXTREMA_N_MIN = 20
-EXTREMA_N_MAX = 20
+EXTREMA_N_MIN = 5
+EXTREMA_N_MAX = 5
 
 EXTREMA_ANNOTATE = False
 EXTREMA_PRINT = True
@@ -819,6 +842,7 @@ def main() -> None:
             )
 
             metric_ts_by_model: dict[str, xr.Dataset] = {}
+            members_by_model: dict[str, xr.Dataset] = {}
             metric_models = tuple(dict.fromkeys(
                 [
                     *(PLOT_MODELS if PLOT_ABSOLUTE_TIMESERIES else ()),
@@ -918,6 +942,39 @@ def main() -> None:
                     [metric_ts_det, metric_ts_prob]
                 )
 
+                # Individual physical member deterministic metrics
+                if (
+                    PLOT_ABSOLUTE_TIMESERIES
+                    and model in PLOT_MODELS
+                    and (PLOT_PHYSICAL_MEMBERS or PLOT_PHYSICAL_SPREAD)
+                    and deterministic_metrics
+                    and realization_dim is not None
+                    and realization_dim in ds.dims
+                ):
+                    print(f"Get {model} physical member metric timeseries for {location}")
+
+                    members_by_model[model] = get_metrics(
+                        an=an_loc,
+                        fc=ds,
+                        var=s.var_fc,
+                        metric_kind="timeseries",
+                        leadtime_agg=LEADTIME_AGG_MODE,
+                        realization_agg=False,
+                        an_clim=an_clim_loc,
+                        fc_clim=ds_clim,
+                        orography_path=OROGRAPHY_PATH,
+                        metrics=deterministic_metrics,
+                        leadtime_windows=s.seasonal_leadtime_windows,
+                        leadtime_agg_coord=leadtime_agg_coord,
+                        clim_period=CLIM_PERIOD,
+                        period_reference=PERIOD_REFERENCE,
+                        period_dim=period_dim,
+                        periods_requested=PERIODS_REQUESTED,
+                        leadtime_unit=LEADTIME_UNITS,
+                        align=False,
+                        fair_correction=False,
+                    )
+
             available_models = [
                 model
                 for model in PLOT_MODELS
@@ -964,15 +1021,17 @@ def main() -> None:
                 val_end=s.val_end,
                 test_end=s.test_end,
 
+                # Lines
                 physical_spread=PHYSICAL_SPREAD if PLOT_PHYSICAL_SPREAD else None,
                 plot_single_members=PLOT_PHYSICAL_MEMBERS,
 
                 neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
                 neural_spread_alpha=NEURAL_SPREAD_ALPHA,
                 plot_neural_members=PLOT_NEURAL_MEMBERS,
-                neural_member_alpha=NEURAL_MEMBER_ALPHA,
-                neural_member_linewidth=NEURAL_MEMBER_LINEWIDTH,
 
+                timeseries_mean_line=TIMESERIES_MEAN_LINE,
+
+                # Extrema and annotation
                 extrema_periods=EXTREMA_PERIODS,
                 extrema_n_min=EXTREMA_N_MIN,
                 extrema_n_max=EXTREMA_N_MAX,
@@ -980,8 +1039,7 @@ def main() -> None:
                 extrema_print=EXTREMA_PRINT,
                 annotate_times=ANNOTATE_TIMES,
 
-                timeseries_mean_line=TIMESERIES_MEAN_LINE,
-
+                # Plot
                 plot_title=PLOT_TITLE,
                 plot_labels=PLOT_LABELS,
                 plot_legend=PLOT_LEGEND,
@@ -992,6 +1050,21 @@ def main() -> None:
                 tick_size=TICK_SIZE,
                 figsize=FIGSIZE,
                 dpi=DPI,
+                # Main curves linestyle
+                model_colors=MODEL_COLORS,
+                model_linestyles=MODEL_LINESTYLES,
+                timeseries_linewidth=TIMESERIES_LINEWIDTH,
+                # Physical members linestyle
+                physical_member_alpha=PHYSICAL_MEMBER_ALPHA,
+                physical_member_linewidth=PHYSICAL_MEMBER_LINEWIDTH,
+                physical_member_linestyle=PHYSICAL_MEMBER_LINESTYLE,
+                # Neural members linestyle
+                neural_member_alpha=NEURAL_MEMBER_ALPHA,
+                neural_member_linewidth=NEURAL_MEMBER_LINEWIDTH,
+                neural_member_linestyle=NEURAL_MEMBER_LINESTYLE,
+                # Temporal mean linestyle
+                timeseries_mean_linewidth=TIMESERIES_MEAN_LINEWIDTH,
+                timeseries_mean_linestyle=TIMESERIES_MEAN_LINESTYLE,
             )
 
             # ==================================================
@@ -1007,6 +1080,18 @@ def main() -> None:
                             center=ROLLING_MEAN_CENTER,
                             min_periods=ROLLING_MEAN_MIN_PERIODS,
                         )
+                        for model in available_models
+                    ]
+
+                    das_member = [
+                        apply_rolling_mean(
+                            members_by_model[model][m],
+                            window=ROLLING_MEAN_WINDOW,
+                            center=ROLLING_MEAN_CENTER,
+                            min_periods=ROLLING_MEAN_MIN_PERIODS,
+                        )
+                        if model in members_by_model and m in members_by_model[model]
+                        else None
                         for model in available_models
                     ]
 
@@ -1057,6 +1142,8 @@ def main() -> None:
                             models=available_models,
                             lead_value=lead_value,
                             out_file=out_file,
+                            das_member=das_member,
+                            realization_dim=realization_dim or "realization",
                             ylim=METRIC_LIMITS,
                             timeseries_zero_line=TIMESERIES_ZERO_LINE and "bias" in m,
                             **common_plot_kwargs,
