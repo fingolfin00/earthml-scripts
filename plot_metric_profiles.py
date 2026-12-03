@@ -114,6 +114,10 @@ PLOT_PHYSICAL_MEMBERS = False
 PLOT_PHYSICAL_SPREAD = False
 PHYSICAL_SPREAD = "std" # "std" or "minmax"
 
+PHYSICAL_MEMBER_ALPHA = 0.25
+PHYSICAL_MEMBER_LINEWIDTH = 0.6
+PHYSICAL_MEMBER_LINESTYLE = "-"
+
 # ==========================================================
 # Neural ensemble
 # ==========================================================
@@ -125,6 +129,7 @@ NEURAL_SPREAD_ALPHA = 0.18
 PLOT_NEURAL_MEMBERS = True
 NEURAL_MEMBER_ALPHA = 0.35
 NEURAL_MEMBER_LINEWIDTH = 0.7
+NEURAL_MEMBER_LINESTYLE = "--"
 
 # ==========================================================
 # Plot generation
@@ -390,14 +395,15 @@ LON_RANGE = None
 
 PLOT_TITLE = True
 PLOT_LEGEND = True
-PLOT_LEGEND_SEPARATE = False # save each plot legend as a separate PNG
+PLOT_LEGEND_SEPARATE = True # save each plot legend as a separate PNG
+PLOT_LEADTIME_DIFFERENCE = True
 
 FIGSIZE = (16, 8)
-TITLE_SIZE = 20
-LABEL_SIZE = 20
-LEGEND_SIZE = 10
+TITLE_SIZE = 30
+LABEL_SIZE = 30
+LEGEND_SIZE = 20
 LEGEND_NCOL = 1
-TICK_SIZE = 15
+TICK_SIZE = 25
 DPI = 300
 
 TITLE_STRFTIME = "%Y" # seasonal
@@ -408,6 +414,24 @@ MODEL_LABELS = {
     "mlfc": "MLFC",
     # "clim-fc": "Clim-corrected FC",
 }
+
+MODEL_COLORS = {
+    "fc": "tab:blue",
+    "mlfc": "tab:green",
+    "clim-fc": "tab:orange",
+}
+
+MODEL_LINESTYLES = {
+    "fc": "-",
+    "mlfc": "-",
+    "clim-fc": "--",
+}
+
+LEADTIME_DIFFERENCE_COLOR = "tab:red"
+LEADTIME_DIFFERENCE_LINESTYLE = "--"
+LEADTIME_DIFFERENCE_LINEWIDTH = 2.5
+
+PROFILE_LINEWIDTH = 2.5
 
 COMPARISON_LABELS_MAP = {
     ("fc", "mlfc", "percentage"): "MLFC vs FC [%]",
@@ -451,9 +475,9 @@ PROFILE_YLIMS = {
     },
 
     "difference": {
-        # "bias": (0, 0.2), # temporal avg
+        # "bias": (0.10, 0.25), # temporal avg
         # "bias": (-0.1, 0.1), # spatial avg
-        # "rmse": (0, 0.3),
+        # "rmse": (0.10, 0.25),
         # "mae": (0, 0.2),
         # "scc": (0.0015, 0.0035),
         # "corr": (0.0005, 0.0035),
@@ -482,7 +506,7 @@ COMBINE_CLIMATOLOGICAL_PROFILE_LEADTIMES = True
 # How lead times are distinguished when combined:
 #   "shades" -> shades of each model color
 #   "colors" -> one distinct color per lead time
-CLIMATOLOGICAL_LEADTIME_COLORS = "shades"
+CLIMATOLOGICAL_LEADTIME_COLORS = "colors"
 
 # None -> use every available lead time
 # WANTED_CLIMATOLOGICAL_PROFILE_LEADTIMES = [12, 24, 36, 48, 60, 72]
@@ -753,15 +777,20 @@ def main() -> None:
         # Physical ensemble
         realization_dim="realization",
         physical_spread=PHYSICAL_SPREAD if PLOT_PHYSICAL_SPREAD else None,
+        physical_member_alpha=PHYSICAL_MEMBER_ALPHA,
+        physical_member_linewidth=PHYSICAL_MEMBER_LINEWIDTH,
+        physical_member_linestyle=PHYSICAL_MEMBER_LINESTYLE,
         # Neural ensemble
         neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
         neural_spread_alpha=NEURAL_SPREAD_ALPHA,
         plot_neural_members=PLOT_NEURAL_MEMBERS,
         neural_member_alpha=NEURAL_MEMBER_ALPHA,
         neural_member_linewidth=NEURAL_MEMBER_LINEWIDTH,
+        neural_member_linestyle=NEURAL_MEMBER_LINESTYLE,
         # Common styling
         profile_band_bounds=PROFILE_BAND_BOUNDS,
         profile_band_alpha=PROFILE_BAND_ALPHA,
+        profile_linewidth=PROFILE_LINEWIDTH,
     )
 
     # Combined-variable and combined-experiment curves always display markers.
@@ -887,7 +916,7 @@ def main() -> None:
             COMPARISON_COLORS
             if COMPARISON_COLORS is not None
             else {
-                **{"fc": "tab:blue", "clim-fc": "tab:orange"},
+                **{model: MODEL_COLORS[model] for model in ("fc", "clim-fc")},
                 **{
                     label: colors(i)
                     for i, label in enumerate(comparison_labels)
@@ -1567,6 +1596,34 @@ def main() -> None:
                     else:
                         das_member.append(None)
 
+                # Difference in absolute plots
+                difference_da = None
+
+                if (
+                    PLOT_LEADTIME_DIFFERENCE
+                    and leadtime_profile_periods
+                    and {"fc", "mlfc"} <= set(available_models)
+                ):
+                    improvements = get_aggregated_metric_improvements(
+                        comparison_source_by_model["fc"],
+                        comparison_source_by_model["mlfc"],
+                        metric=metric,
+                        baseline_model="fc",
+                        target_model="mlfc",
+                        an=an,
+                        metric_agg_mode=METRIC_AGG_MODE,
+                        improvement_agg_mode=IMPROVEMENT_AGG_MODE,
+                        improvement_statistics=("value",),
+                    )
+
+                    difference_da = next(
+                        (
+                            da
+                            for name, da in improvements.items()
+                            if get_improvement_variant(name) == "difference"
+                        ),
+                        None,
+                    )
 
                 for period_value in leadtime_profile_periods:
 
@@ -1620,6 +1677,8 @@ def main() -> None:
                             MODEL_LABELS.get(model, model)
                             for model in available_models
                         ),
+                        model_colors=MODEL_COLORS,
+                        model_linestyles=MODEL_LINESTYLES,
                         out_file=out_file,
                         time_range=valid_time_range,
                         das_member=das_member,
@@ -1633,6 +1692,15 @@ def main() -> None:
                             PROFILE_YLIMS,
                             metric,
                             variant="absolute",
+                        ),
+                        difference_da=difference_da,
+                        difference_color=LEADTIME_DIFFERENCE_COLOR,
+                        difference_linestyle=LEADTIME_DIFFERENCE_LINESTYLE,
+                        difference_linewidth=LEADTIME_DIFFERENCE_LINEWIDTH,
+                        difference_ylim=get_profile_ylim(
+                            PROFILE_YLIMS,
+                            metric,
+                            variant="difference",
                         ),
                         **profile_kwargs,
                     )
@@ -1727,8 +1795,8 @@ def main() -> None:
                             for model in available_models
                         )
                         plot_das_member = climatological_das_member
-                        plot_colors = None
-                        plot_linestyles = None
+                        plot_colors = MODEL_COLORS
+                        plot_linestyles = MODEL_LINESTYLES
                         plot_select_dim = leadtime_agg_coord
                         plot_select_value = lead_values[0]
                         plot_select_unit = LEADTIME_UNITS.value
@@ -1750,6 +1818,8 @@ def main() -> None:
                                 color_mode=CLIMATOLOGICAL_LEADTIME_COLORS,
                                 labels=plot_labels_current,
                                 das_member=climatological_das_member,
+                                model_colors=MODEL_COLORS,
+                                model_linestyles=MODEL_LINESTYLES,
                             )
 
                             plot_select_dim = None
