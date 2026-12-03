@@ -409,6 +409,8 @@ DPI = 300
 TITLE_STRFTIME = "%Y" # seasonal
 # TITLE_STRFTIME = "%m.%Y" # weather
 
+VARIABLE_NAME_TYPE: Literal["short", "long"] = "short"
+
 MODEL_LABELS = {
     "fc": "FC",
     "mlfc": "MLFC",
@@ -429,9 +431,9 @@ MODEL_LINESTYLES = {
 
 LEADTIME_DIFFERENCE_COLOR = "tab:red"
 LEADTIME_DIFFERENCE_LINESTYLE = "--"
-LEADTIME_DIFFERENCE_LINEWIDTH = 2.5
+LEADTIME_DIFFERENCE_LINEWIDTH = 4
 
-PROFILE_LINEWIDTH = 2.5
+PROFILE_LINEWIDTH = 4
 
 COMPARISON_LABELS_MAP = {
     ("fc", "mlfc", "percentage"): "MLFC vs FC [%]",
@@ -769,6 +771,8 @@ def main() -> None:
         dpi=DPI,
         figsize=FIGSIZE,
         legend_separate=PLOT_LEGEND_SEPARATE,
+        metric_agg_mode=METRIC_AGG_MODE,
+        variable_name_type=VARIABLE_NAME_TYPE,
     )
 
     # Common arguments for leadtime and climatological curves
