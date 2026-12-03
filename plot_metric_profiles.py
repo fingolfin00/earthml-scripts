@@ -181,7 +181,7 @@ CLIM_ROLLING_WINDOW = None
 # Period grouping reference:
 #   "init"  -> group metrics by forecast initialization time
 #   "valid" -> group metrics by forecast valid time (init + lead time)
-PERIOD_REFERENCE = "init"
+PERIOD_REFERENCE = "valid"
 
 
 # CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
@@ -210,7 +210,7 @@ IMPROVEMENT_STATISTICS = ("value", "improved_percentage")
 
 LEADTIME_AGG_MODE: LeadtimeAgg = "single"
 # "single"
-# "aggregated" 
+# "aggregated"
 # "seasonal_window"
 
 LEADTIME_UNITS = LeadtimeUnit.MONTHS # seasonal
@@ -1157,7 +1157,7 @@ def main() -> None:
         mlfc = mlfc.assign_coords(
             leadtime=s.leadtimes
         )
-   
+
         # ------------------------------------------------------
         # Climatologies
         # ------------------------------------------------------
