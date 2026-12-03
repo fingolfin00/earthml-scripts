@@ -202,6 +202,14 @@ ABLATIONS = {
     #     43,
     #     44,
     # ],
+    # "target_mode": [
+    #         "analysis",
+    #         "residual",
+    #         "residual_realization",
+    #         "anomaly",
+    #         "anomaly_residual",
+    #         "anomaly_residual_realization",
+    #     ],
 }
 
 # ==========================================================
@@ -540,6 +548,7 @@ def main() -> None:
                     6,
                 ],
                 seasonal_window_size=3,
+                # seasonal_window_size=1,
 
                 # SPS4 experiment
                 train_start="1993-01-01",
@@ -612,19 +621,32 @@ def main() -> None:
 
                 # NN
                 net_name="SmaAt_UNet",
+                # smaatunet_kwargs=dict(
+                #     reduction_ratio=16,
+                #     depth=5,
+                #     kernels_per_layer=2,
+                #     conv_kernel_size=7,
+                #     cbam_kernel_size=7,
+                #     base_channels=64,
+                #     bilinear=True,
+                #     use_cbam=True,
+                #     use_unet_skip_connections=True,
+                #     # longitude_padding = "circular", # global (seasonal)
+                #     # longitude_padding="zero", # creates artifacts near the border
+                #     # longitude_padding = "replicate", # regional (weather)
+                # ),
+
+                # Small UNet for quick tests
                 smaatunet_kwargs=dict(
-                    reduction_ratio=16,
-                    depth=5,
-                    kernels_per_layer=2,
-                    conv_kernel_size=5,
+                    reduction_ratio=8,
+                    depth=2,
+                    kernels_per_layer=1,
+                    conv_kernel_size=3,
                     cbam_kernel_size=7,
-                    base_channels=64,
+                    base_channels=16,
                     bilinear=True,
-                    use_cbam=True,
+                    use_cbam=False,
                     use_unet_skip_connections=True,
-                    # longitude_padding = "circular", # global (seasonal)
-                    # longitude_padding="zero", # creates artifacts near the border
-                    # longitude_padding = "replicate", # regional (weather)
                 ),
 
                 # net_name="ConvNeXtTransformerUNet",
@@ -736,7 +758,6 @@ def main() -> None:
                 #     eps=1e-8,
                 # ),
 
-                # init_learning_rate=1e-4,
                 init_learning_rate=1e-3,
                 # weight_decay=1e-3,
                 weight_decay=1e-4,
