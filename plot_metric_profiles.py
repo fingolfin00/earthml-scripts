@@ -510,6 +510,13 @@ COMBINE_CLIMATOLOGICAL_PROFILE_LEADTIMES = True
 #   "colors" -> one distinct color per lead time
 CLIMATOLOGICAL_LEADTIME_COLORS = "colors"
 
+# Model distinction when lead times are encoded by color
+CLIMATOLOGICAL_MODEL_LINESTYLES = {
+    "fc": "-",
+    "mlfc": "--",
+    "clim-fc": ":",
+}
+
 # None -> use every available lead time
 # WANTED_CLIMATOLOGICAL_PROFILE_LEADTIMES = [12, 24, 36, 48, 60, 72]
 # WANTED_CLIMATOLOGICAL_PROFILE_LEADTIMES = [72]
@@ -1823,7 +1830,11 @@ def main() -> None:
                                 labels=plot_labels_current,
                                 das_member=climatological_das_member,
                                 model_colors=MODEL_COLORS,
-                                model_linestyles=MODEL_LINESTYLES,
+                                model_linestyles=(
+                                    CLIMATOLOGICAL_MODEL_LINESTYLES
+                                    if CLIMATOLOGICAL_LEADTIME_COLORS == "colors"
+                                    else MODEL_LINESTYLES
+                                ),
                             )
 
                             plot_select_dim = None
