@@ -136,7 +136,7 @@ TIMESERIES_MEAN_LINE = True
 TITLE_SIZE = 30
 LABEL_SIZE = 30
 TICK_SIZE = 25
-FIGSIZE = (16, 8)
+FIGSIZE = (20, 12)
 DPI = 300
 
 MODEL_COLORS = {
@@ -151,7 +151,7 @@ MODEL_LINESTYLES = {
     "clim-fc": "--",
 }
 
-TIMESERIES_LINEWIDTH = 2.5
+TIMESERIES_LINEWIDTH = 1.5
 
 TIMESERIES_MEAN_LINEWIDTH = 1.5
 TIMESERIES_MEAN_LINESTYLE = "--"
@@ -201,12 +201,15 @@ ROLLING_MEAN_MIN_PERIODS = 1
 EXTREMA_PERIODS: tuple[
     Literal["train", "val", "test", "full"],
     ...
-] = (
-    "test",
-)
+] = ("test",)
 
 EXTREMA_N_MIN = 5
-EXTREMA_N_MAX = 5
+EXTREMA_N_MAX = 20
+
+EXTREMA_MIN_RANKS = None
+EXTREMA_MAX_RANKS = None
+# EXTREMA_MIN_RANKS = (5,)
+# EXTREMA_MAX_RANKS = (4,)
 
 EXTREMA_ANNOTATE = False
 EXTREMA_PRINT = True
@@ -1035,6 +1038,8 @@ def main() -> None:
                 extrema_periods=EXTREMA_PERIODS,
                 extrema_n_min=EXTREMA_N_MIN,
                 extrema_n_max=EXTREMA_N_MAX,
+                extrema_min_ranks=EXTREMA_MIN_RANKS,
+                extrema_max_ranks=EXTREMA_MAX_RANKS,
                 extrema_annotate=EXTREMA_ANNOTATE,
                 extrema_print=EXTREMA_PRINT,
                 annotate_times=ANNOTATE_TIMES,
