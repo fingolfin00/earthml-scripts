@@ -63,8 +63,11 @@ EXP_NAME = "experiments"
 # EXP_NAME = "weather_atmo_encoding"
 # EXP_NAME = "weather_atmo_seed"
 # EXP_NAME = "weather_atmo_normalization"
+# EXP_NAME = "weather_atmo_residual_normalization"
+# EXP_NAME = "weather_atmo_target_small_net"
+# EXP_NAME = "weather_atmo_target"
 # EXP_NAME = "weather_atmo_variables"
-# EXP_NAME = "weather_atmo_ablation_fixed_val"
+# EXP_NAME = "weather_atmo_ablation"
 # EXP_NAME = "weather_atmo_short_zero_vs_replicate_padding"
 
 EXPERIMENTS_ROOT = Path(
@@ -330,16 +333,17 @@ VARIABLES = [
 ]
 
 REGIONS = [
-    # "ConUS",
+    "ConUS",
     # "Europe",
     # "Pacific",
-    "World",
+    # "World",
     # None,
 ]
 
 FILTERS = dict(
     # net_name="ConvNeXtTransformerUNet",
-    # net_name="SmaAt_UNet",
+    net_name="SmaAt_UNet",
+    # smaatunet_kwargs={"conv_kernel_size": 5},
 
     # target_mode="analysis",
 
@@ -398,12 +402,12 @@ PLOT_LEGEND = True
 PLOT_LEGEND_SEPARATE = True # save each plot legend as a separate PNG
 PLOT_LEADTIME_DIFFERENCE = True
 
-FIGSIZE = (16, 8)
+FIGSIZE = (16, 12)
 TITLE_SIZE = 30
 LABEL_SIZE = 30
 LEGEND_SIZE = 20
 LEGEND_NCOL = 1
-TICK_SIZE = 25
+TICK_SIZE = 20
 DPI = 300
 
 TITLE_STRFTIME = "%Y" # seasonal
@@ -599,8 +603,8 @@ COMPARISON_LABELS = None
 
 # COMPARISON_LABELS = [
 #     "analysis",
-#     "anomaly (monthly clim)",
-#     "anomaly residual (monthly clim)",
+#     "anomaly\n(monthly clim)",
+#     "anomaly residual\n(monthly clim)",
 #     "residual",
 # ]
 
@@ -617,14 +621,50 @@ COMPARISON_LABELS = None
 #     "2316" # all leadtimes (weather)
 # ]
 
+# Analysis normalization ablation
 # COMPARISON_LABELS = [
-#     r"Channel $\mu$ only",
-#     r"Channel $\mu/\sigma$",
-#     r"Channel $\mu$, sample $\sigma$",
-#     r"Sample $\mu$ only",
-#     r"Sample $\mu$, channel $\sigma$",
-#     r"Sample $\mu/\sigma$ (input $\rightarrow$ target)",
-#     r"Sample $\mu/\sigma$ (target $\rightarrow$ target)",
+#     r"Input: $\mu$ channel only" "\n"
+#     r"Analysis: $\mu$ channel only",
+
+#     r"Input: $\mu,\sigma$ channel" "\n"
+#     r"Analysis: $\mu,\sigma$ channel",
+
+#     r"Input: $\mu$ channel, $\sigma$ sample" "\n"
+#     r"Analysis: $\mu$ channel, $\sigma$ sample (input)",
+
+#     r"Input: $\mu$ sample only" "\n"
+#     r"Analysis: $\mu$ sample only (input)",
+
+#     r"Input: $\mu$ sample, $\sigma$ channel" "\n"
+#     r"Analysis: $\mu$ sample (input), $\sigma$ channel",
+
+#     r"Input: $\mu,\sigma$ sample" "\n"
+#     r"Analysis: $\mu,\sigma$ sample (input)",
+
+#     r"Input: $\mu,\sigma$ sample" "\n"
+#     r"Analysis: $\mu,\sigma$ sample (target)",
+# ]
+
+# Residual normalization ablation
+# Residual mean is fixed to zero in all experiments
+# COMPARISON_LABELS = [
+#     r"Input: $\mu,\sigma$ channel" "\n"
+#     r"Residual: $\sigma$ channel",
+
+#     r"Input: $\mu,\sigma$ channel" "\n"
+#     r"Residual: $\sigma$ sample (input)",
+
+#     r"Input: $\mu$ channel, $\sigma$ sample" "\n"
+#     r"Residual: $\sigma$ sample (input)",
+
+#     r"Input: $\mu$ sample, $\sigma$ channel" "\n"
+#     r"Residual: $\sigma$ sample (input)",
+
+#     r"Input: $\mu,\sigma$ sample" "\n"
+#     r"Residual: $\sigma$ channel",
+
+#     r"Input: $\mu,\sigma$ sample" "\n"
+#     r"Residual: $\sigma$ sample (input)",
 # ]
 
 # COMPARISON_LABELS = [
@@ -744,9 +784,9 @@ COMBINED_EXPERIMENT_AXIS_CONNECT = True
 
 # None -> use comparison_name with underscores replaced by spaces
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Training samples"
-COMBINED_EXPERIMENT_AXIS_LABEL = None
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Target modes"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
+COMBINED_EXPERIMENT_AXIS_LABEL = None
 COMBINED_EXPERIMENT_AXIS_TICK_ROTATION = 45
 
 # ==========================================================
