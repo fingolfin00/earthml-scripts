@@ -52,6 +52,14 @@ from earthml.plots import (
 
 # Seasonal
 EXP_NAME = "experiments"
+# EXP_NAME = "experiments_ensemble_encoding"
+# EXP_NAME = "experiments_encoding"
+# EXP_NAME = "experiments_architecture"
+# EXP_NAME = "experiments_short"
+# EXP_NAME = "experiments_target_channel_norm"
+# EXP_NAME = "experiments_target_medium_net_channel_norm"
+# EXP_NAME = "experiments_target_small_net_channel_norm"
+# EXP_NAME = "experiments_target"
 # EXP_NAME = "experiment_new"
 
 # Weather
@@ -433,6 +441,7 @@ MODEL_LINESTYLES = {
     "clim-fc": "--",
 }
 
+LEADTIME_DIFFERENCE_MODE: Literal["difference", "percentage", "normalized"] = "percentage"
 LEADTIME_DIFFERENCE_COLOR = "tab:red"
 LEADTIME_DIFFERENCE_LINESTYLE = "--"
 LEADTIME_DIFFERENCE_LINEWIDTH = 4
@@ -605,7 +614,9 @@ COMPARISON_LABELS = None
 #     "analysis",
 #     "anomaly\n(monthly clim)",
 #     "anomaly residual\n(monthly clim)",
+#     "anomaly residual realization\n(monthly clim)",
 #     "residual",
+#     "residual realization",
 # ]
 
 # COMPARISON_LABELS = [
@@ -1647,7 +1658,7 @@ def main() -> None:
                     else:
                         das_member.append(None)
 
-                # Difference in absolute plots
+                # Improvement overlay in absolute plots
                 difference_da = None
 
                 if (
@@ -1669,9 +1680,9 @@ def main() -> None:
 
                     difference_da = next(
                         (
-                            da
+                            da.rename(name)
                             for name, da in improvements.items()
-                            if get_improvement_variant(name) == "difference"
+                            if get_improvement_variant(name) == LEADTIME_DIFFERENCE_MODE
                         ),
                         None,
                     )
@@ -1698,10 +1709,17 @@ def main() -> None:
                         / IMPROVEMENT_AGG_MODE
                     )
 
+                    difference_suffix = (
+                        f"_{LEADTIME_DIFFERENCE_MODE}"
+                        if difference_da is not None
+                        else ""
+                    )
+
                     filename = (
                         f"{s.var_fc}_"
                         f"{metric}_"
-                        f"{LEADTIME_AGG_MODE}lt.png"
+                        f"{LEADTIME_AGG_MODE}lt"
+                        f"{difference_suffix}.png"
                     )
 
                     out_file = (
@@ -1751,7 +1769,7 @@ def main() -> None:
                         difference_ylim=get_profile_ylim(
                             PROFILE_YLIMS,
                             metric,
-                            variant="difference",
+                            variant=LEADTIME_DIFFERENCE_MODE,
                         ),
                         **profile_kwargs,
                     )
