@@ -73,6 +73,11 @@ from earthml.logging import (
     link_job_log,
 )
 
+from earthml.profiling import (
+    ProfilingMode,
+    TrainingProfiler,
+)
+
 
 # Attach Lightning child loggers separately to avoid duplicate records in the same file
 LOG_EXTERNAL_LOGGERS = ("lightning", "py.warnings") + tuple(
@@ -105,6 +110,10 @@ DRY_RUN = False
 SAVE_NORMALIZED_FIELDS = True
 
 DETERMINISTIC = False
+CUDNN_BENCHMARK = False
+CHANNELS_LAST = False
+
+PROFILING_MODE: ProfilingMode = "off"
 
 # Seasonal
 EXPERIMENT_NAME = "experiments"
@@ -114,15 +123,17 @@ EXPERIMENT_NAME = "experiments"
 
 # Weather
 # EXPERIMENT_NAME = "weather_atmo"
+# EXPERIMENT_NAME = "weather_atmo_architecture"
 # EXPERIMENT_NAME = "weather_atmo_debug"
 # EXPERIMENT_NAME = "weather_atmo_seed"
-# EXPERIMENT_NAME = "weather_atmo_normalization"
+# EXPERIMENT_NAME = "weather_atmo_residual_normalization"
 # EXPERIMENT_NAME = "weather_atmo_variables"
 # EXPERIMENT_NAME = "weather_atmo_normalization_ablation"
 # EXPERIMENT_NAME = "weather_atmo_one_year_test"
 # EXPERIMENT_NAME = "weather_atmo_encoding_short"
 # EXPERIMENT_NAME = "weather_atmo_encoding"
-# EXPERIMENT_NAME = "weather_atmo_ablation_fixed_val"
+# EXPERIMENT_NAME = "weather_atmo_ablation"
+# EXPERIMENT_NAME = "weather_atmo_target"
 # EXPERIMENT_NAME = "weather_atmo_short_zero_vs_replicate_padding"
 
 REGIONS = {
@@ -258,7 +269,7 @@ def main() -> None:
             torch.backends.cudnn.deterministic = True
             torch.use_deterministic_algorithms(True)
         else:
-            torch.backends.cudnn.benchmark = False
+            torch.backends.cudnn.benchmark = CUDNN_BENCHMARK
             torch.backends.cudnn.deterministic = False
             torch.use_deterministic_algorithms(False)
 
@@ -278,6 +289,7 @@ def main() -> None:
                     data_root_dir=Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo"),
                     exp_root_dir=experiment_roots["weather"],
                     plot_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/plots/{EXPERIMENT_NAME}"),
+                    profiling_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/profiling/{EXPERIMENT_NAME}"),
 
                     extra_suffix_folder="",
                     # extra_suffix_folder="depth5_baseC64RR16_CKS7",
@@ -568,6 +580,7 @@ def main() -> None:
                     data_root_dir=None,
                     exp_root_dir=experiment_roots["seasonal"],
                     plot_root_dir=None,
+                    profiling_root_dir=None,
 
                     extra_suffix_folder="",
 
@@ -1826,6 +1839,14 @@ def _core_train(
                 **net_kwargs,
             ).to(device)
 
+            # Memory format optimization
+            model.channels_last = CHANNELS_LAST and device.type == "cuda"
+
+            if model.channels_last:
+                model = model.to(memory_format=torch.channels_last)
+
+            logger.info("Channels-last: %s", model.channels_last)
+
             # ----------------------------------------------------------
             # Datamodule init
             # ----------------------------------------------------------
@@ -2067,6 +2088,18 @@ def _core_train(
             )
 
             # ----------------------------------------------------------
+            # Profiling
+            # ----------------------------------------------------------
+
+            training_profiler = TrainingProfiler(
+                mode=PROFILING_MODE,
+                directory=s.profiling_dir / exp_name / "profiling"
+                    if s.profiling_root_dir is None
+                    else s.profiling_dir / exp_name,
+                suffix=suffix,
+            )
+
+            # ----------------------------------------------------------
             # Train
             # ----------------------------------------------------------
 
@@ -2082,14 +2115,17 @@ def _core_train(
                 accumulate_grad_batches=s.accumulate_grad_batches,
                 # callbacks=[],
                 # enable_checkpointing=False,
-                callbacks=init_callbacks(
-                    weights_folder_path=weights_dir,
-                    ckpt_folder_path=checkpoints_dir,
-                    patience=s.early_stopping_patience,
-                    suffix=suffix,
-                ),
+                callbacks=[
+                    *init_callbacks(
+                        weights_folder_path=weights_dir,
+                        ckpt_folder_path=checkpoints_dir,
+                        patience=s.early_stopping_patience,
+                        suffix=suffix,
+                    ),
+                    training_profiler,
+                ],
                 deterministic=DETERMINISTIC,
-                benchmark=False,
+                benchmark=CUDNN_BENCHMARK and not DETERMINISTIC,
                 # num_sanity_val_steps=0,
             )
 
