@@ -1,6 +1,10 @@
-from copy import deepcopy
-from pathlib import Path
 from typing import Literal
+
+from pathlib import Path
+from dataclasses import asdict
+
+import os
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import gc
 
@@ -11,48 +15,91 @@ import xarray as xr
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
-import torch.nn.functional as F
 import lightning as L
 
 from earthml import (
     Settings,
+    dataset_kwargs_from_settings,
     Normalize,
     MonthlyNormalize,
     XarrayDataset,
-    SplitDataModule,
+    make_train_test_datasets_for_leadtime,
     select_clim_for_time,
     build_net,
     get_experiment_configs,
-    open_zarr,
-    safe_chunk_spec,
-    save_zarr,
 )
 
-from train import (
-    _test,
-    add_or_set_leadtime,
-    make_train_test_datasets_for_leadtime,
+from earthml.logging import (
+    configure_logging,
+    get_logger,
+    logging_scope,
+    get_execution_id,
+    link_job_log,
+)
+
+from earthml.experiments import (
+    LOG_EXTERNAL_LOGGERS,
     resolve_accelerator_and_device,
+    make_net_kwargs,
+    InferenceSettings,
+    infer_standard_setting,
+    test_predictions,
+    load_normalizers,
+    combine_predictions,
+    consolidate_setting,
+    ExperimentArtifacts,
 )
 
+from earthml.experiments.execution import configure_runtime
+from earthml.experiments.artifacts import normalized_prediction_store
+
+from configs.seasonal import CONFIG
+# from configs.weather import CONFIG
+
+logger = get_logger()
 
 # =============================================================================
 # Configuration
 # =============================================================================
 
+# Standard: reproduce the original train/val/test prediction and consolidation
+# Custom: run the existing custom-window and feature-map workflow
+INFERENCE_MODE: Literal["standard", "custom"] = "standard"
+
+# True: use exactly the configurations selected in CONFIG, then load their saved config.json
+# False: select saved experiments with the filters below
+USE_CONFIG = True
+
+# Standard inference settings
+STANDARD_INFERENCE = InferenceSettings(
+    weights="best",
+    force_inference=False,
+    save_normalized_fields=False,
+    torch_workers=0, # seasonal
+    # torch_workers=4, # weather
+    deterministic=False,
+    cudnn_benchmark=False,
+    channels_last=False,
+    log_monthly=False,
+)
+CONSOLIDATE_ONLY = False
+CONSOLIDATE_AFTER_INFERENCE = True
+
+# Custom inference configuration
 # Seasonal
-EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
+EXPERIMENT_NAME = "experiments"
+# EXPERIMENT_NAME = "experiment_new"
 
 # Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_architecture"
-# EXP_NAME = "weather_atmo_ablation_fixed_val"
-# EXP_NAME = "weather_atmo_short_zero_vs_replicate_padding"
+# EXPERIMENT_NAME = "weather_atmo"
+# EXPERIMENT_NAME = "weather_atmo_debug_separated"
+# EXPERIMENT_NAME = "weather_atmo_architecture"
+# EXPERIMENT_NAME = "weather_atmo_ablation_fixed_val"
+# EXPERIMENT_NAME = "weather_atmo_short_zero_vs_replicate_padding"
 
 EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
+    f"/Users/jacopodallaglio/ML/training/seasonal/{EXPERIMENT_NAME}"
+    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXPERIMENT_NAME}"
 )
 
 VARIABLES = [
@@ -101,20 +148,24 @@ TIME_RANGE: tuple[str, str] | Literal[
     # ("2025-02-01T00:00:00", "2025-03-31T00:00:00")
 )
 
-WEIGHTS: Literal["best", "last"] = "best"
+CUSTOM_INFERENCE = InferenceSettings(
+    weights="best",
+    force_inference=True,  # Overwrite existing custom outputs.
+    save_normalized_fields=True,
+    torch_workers=0,
+    deterministic=False,
+    cudnn_benchmark=False,
+    channels_last=False,
+    log_monthly=False,
+)
 
 # Optional per-leadtime checkpoint override
 # Leave empty to use the selected experiment's best/last checkpoint
-CHECKPOINT_OVERRIDES: dict[int, Path] = {
+CHECKPOINT_OVERRIDES: dict[int | float, Path] = {
     # 12: Path("/path/to/custom.ckpt"),
 }
 
-OVERWRITE = True
-SAVE_NORMALIZED_FIELDS = True
 
-LOG_MONTHLY = False
-
-INTERPOLATE_ANALYSIS = False # weather
 
 # -----------------------------------------------------------------------------
 # Save feature maps config
@@ -290,7 +341,7 @@ def save_convolution_kernels(
     output_file.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"weights": weights}, output_file)
 
-    print(f"Saved {len(weights)} kernel tensors: {output_file}")
+    logger.info("Saved %d kernel tensors: %s", len(weights), output_file)
 
 
 # =============================================================================
@@ -321,7 +372,7 @@ def target_sample_statistics(
     normalize_input: Normalize | MonthlyNormalize,
     normalize_target: Normalize | MonthlyNormalize,
 ) -> dict[str, torch.Tensor]:
-    """Sample-level normalization kwargs, consistent with train.py:_test"""
+    """Sample-level normalization kwargs, consistent with test_predictions"""
 
     kwargs = {}
     if not normalize_target.uses_sample_stats:
@@ -420,7 +471,7 @@ def physical_fields_for_sample(
 ]:
     """
     Return physical (forecast, corrected, analysis, target-space baseline).
-    Matches train.py's target definitions and _test reconstruction.
+    Matches the training target definitions and test_predictions reconstruction.
     The target-space baseline is also returned for the existing feature plots.
     """
 
@@ -623,8 +674,8 @@ def select_feature_map_times(
     scores.to_csv(output_dir / "feature_map_performance_samples.csv", index=False)
     ranked.to_csv(output_dir / "feature_map_performance_ranking.csv", index=False)
 
-    print(f"Selected best/worst initializations by {metric} improvement (positive=better):")
-    print(ranked.loc[ranked["selection"] != "", ["init_time", "selection", f"{metric}_improvement"]].to_string(index=False))
+    logger.print(f"Selected best/worst initializations by {metric} improvement (positive=better):")
+    logger.print(ranked.loc[ranked["selection"] != "", ["init_time", "selection", f"{metric}_improvement"]].to_string(index=False))
 
     return [str(t) for t in ranked.loc[ranked["selection"] != "", "init_time"]]
 
@@ -669,7 +720,7 @@ def extract_feature_maps(
             matching_indices = np.flatnonzero(sample_times_ns == requested_time)
 
             if matching_indices.size == 0:
-                print(f"WARNING: no test sample for {requested_time}")
+                logger.warning("No test sample for %s", requested_time)
                 continue
 
             for sample_within_init, sample_index in enumerate(
@@ -777,10 +828,10 @@ def extract_feature_maps(
                     path,
                 )
 
-                print(f"Saved feature maps: {path}")
+                logger.info("Saved feature maps: %s", path)
 
                 for name, feature in features.items():
-                    print(
+                    logger.debug(
                         f"  {name:20s} "
                         f"shape={tuple(feature.shape)} "
                         f"mean={feature.mean().item():+.4f} "
@@ -832,248 +883,38 @@ def feature_spatial_coords(
     )
 
 # =============================================================================
-# Inference utils
+# Custom inference
 # =============================================================================
-
-def dataset_kwargs_from_settings(s) -> dict:
-    # Keep in sync with train.py:train() dataset_kwargs
-    return {
-        "target_realization_avg": s.target_realization_avg,
-        "channel_representation": s.channel_representation,
-        "init_period_dim": s.init_period_dim,
-        "output_realizations": s.output_realizations,
-        "torch_mask": s.torch_mask,
-        "fill_nan_value": s.fill_nan_value,
-        "sample_target_mean": s.sample_target_mean,
-        "sample_target_std": s.sample_target_std,
-    }
-
-
-def make_normalizers(
-    s: Settings,
-    train_dataset: XarrayDataset,
-    val_dataset: XarrayDataset | None,
-):
-    # Support only full normalization
-    if s.normalization != "full":
-        raise NotImplementedError("Monthly normalization has not yet been migrated in train.py")
-
-    member_seed = s.seed if isinstance(s.seed, int) else s.seed[0]
-    datamodule = SplitDataModule(
-        train_dataset=train_dataset,
-        val_dataset=val_dataset,
-        train_fraction=s.train_fraction,
-        batch_size=s.batch_size,
-        seed=member_seed,
-        num_workers=0,
-        split_strategy=s.split_strategy,
-        shuffle_train=s.shuffle_train_batch,
-        pin_memory=None,
-        persistent_workers=None,
-        drop_last_train=False,
-        group_batches_by_month=False,
-        train_subsamples=s.train_subsamples,
-        val_subsamples=s.val_subsamples,
-    )
-    datamodule.setup("fit")
-
-    normalize_input = Normalize(
-        mean=s.normalization_input_mean,
-        std=s.normalization_input_std,
-    ).fit(datamodule.train_dataset, dim="x")
-
-    normalize_target = Normalize(
-        mean=s.normalization_target_mean,
-        std=s.normalization_target_std,
-    ).fit(datamodule.train_dataset, dim="y")
-
-    return normalize_input, normalize_target
-
-
-def make_net_kwargs(
-    s,
-    train_dataset: XarrayDataset,
-    region_name: str,
-    latitudes: torch.Tensor,
-) -> dict:
-    lat_dim = train_dataset.target_ds.earthml.guessed_dims.latitude
-
-    grid_spacing = abs(
-        float(
-            train_dataset.target_ds[lat_dim]
-            .diff(lat_dim)
-            .median()
-            .values
-        )
-    )
-
-    loss_kwargs = dict(s.loss_kwargs)
-
-    losses_with_latitudes = {
-        "GeoMSELoss",
-        "GeoMaskedMSELoss",
-        "GeoMaskedMSEMultiScaleLoss",
-        "SpatialCVaRMSELoss",
-        "SpatialDegradationMSELoss",
-    }
-
-    if s.loss_name in losses_with_latitudes:
-        loss_kwargs["latitudes"] = latitudes
-
-    if "spatial_patch_size_degrees" in loss_kwargs:
-        patch_degrees = float(
-            loss_kwargs.pop("spatial_patch_size_degrees")
-        )
-        loss_kwargs["patch_size"] = max(
-            1,
-            round(patch_degrees / grid_spacing),
-        )
-
-    if s.loss_name == "GeoMaskedMSEMultiScaleLoss":
-        scales_degrees = loss_kwargs.pop("scales_degrees")
-
-        pool_kernel_sizes = []
-
-        for scale_degrees in scales_degrees:
-            kernel_size = max(
-                3,
-                round(float(scale_degrees) / grid_spacing),
-            )
-
-            if kernel_size % 2 == 0:
-                kernel_size += 1
-
-            pool_kernel_sizes.append(kernel_size)
-
-        loss_kwargs["pool_kernel_sizes"] = tuple(
-            pool_kernel_sizes
-        )
-
-    n_channels = train_dataset.x.shape[1]
-    n_classes = train_dataset.y.shape[1]
-
-    longitude_padding = (
-        "circular"
-        if region_name == "World"
-        else "replicate"
-    )
-
-    common_net_kwargs = {
-        "learning_rate": s.init_learning_rate,
-        "weight_decay": s.weight_decay,
-        "loss": s.loss_name,
-        "loss_params": {
-            "loss": loss_kwargs,
-            "net": {},
-        },
-        "norm": s.training_norm,
-        "supervised": True,
-        "latitudes": latitudes,
-        "n_channels": n_channels,
-        "n_classes": n_classes,
-        "longitude_padding": longitude_padding,
-        "zero_init_output": (
-            s.target_mode
-            in {
-                "residual",
-                "residual_realization",
-                "anomaly_residual",
-                "anomaly_residual_realization",
-            }
-        ),
-    }
-
-    return {
-        **common_net_kwargs,
-        **s.extra_net_kwargs,
-    }
-
 
 def resolve_checkpoint(
     s: Settings,
-    leadtime: int,
+    leadtime: int | float,
+    options: InferenceSettings,
 ) -> Path:
-    override = CHECKPOINT_OVERRIDES.get(int(leadtime))
+    override = CHECKPOINT_OVERRIDES.get(leadtime)
 
     if override is not None:
         checkpoint = override
     else:
-        EXP_NAME = f"exp_{leadtime}_{s.leadtime_unit}"
-        exp_dir = s.exp_dir / EXP_NAME
-
-        if WEIGHTS == "best":
-            checkpoint = exp_dir / "weights" / "weights.ckpt"
-        else:
-            checkpoint = exp_dir / "checkpoints" / "last.ckpt"
+        exp_name = f"exp_{leadtime}_{s.leadtime_unit.value}"
+        checkpoint = ExperimentArtifacts(s, exp_name).checkpoint(options.weights)
 
     if not checkpoint.exists():
-        raise FileNotFoundError(
-            f"Checkpoint does not exist: {checkpoint}"
-        )
+        raise FileNotFoundError(f"Checkpoint does not exist: {checkpoint}")
 
     return checkpoint
 
 
-def combine_predictions(
-    prediction_paths: list[tuple[int, Path]],
-    output_path: Path,
-) -> None:
-    datasets = []
-
-    try:
-        for leadtime, path in prediction_paths:
-            ds = open_zarr(path)
-            ds = add_or_set_leadtime(ds, leadtime)
-            datasets.append(ds)
-
-        combined = xr.concat(
-            datasets,
-            dim="leadtime",
-            coords="minimal",
-            compat="override",
-            join="outer",
-        ).sortby("leadtime")
-
-        combined = combined.chunk(
-            safe_chunk_spec(combined)
-        )
-
-        save_zarr(
-            combined,
-            output_path,
-            chunks={"leadtime": 1},
-        )
-
-        print(
-            "Saved combined predictions:",
-            output_path,
-            dict(combined.sizes),
-        )
-
-    finally:
-        for ds in datasets:
-            try:
-                ds.close()
-            except Exception:
-                pass
-
-
-def infer_setting(s: Settings) -> None:
+def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE) -> None:
     if s.neural_ensemble:
         raise NotImplementedError("Select one neural member/checkpoint explicitly for ensemble experiments")
-
     if s.regional_training:
-        raise NotImplementedError(
-            "This inference script currently expects "
-            "regional_training=False."
-        )
-
+        raise NotImplementedError("This inference script currently expects regional_training=False")
     if s.separate_training_by_init_period is not None:
-        raise NotImplementedError(
-            "This inference script currently expects "
-            "separate_training_by_init_period=None."
-        )
+        raise NotImplementedError("This inference script currently expects separate_training_by_init_period=None")
 
+    configure_runtime(options)
+    logger.info("Custom inference settings: %s", asdict(options))
     accelerator, device = resolve_accelerator_and_device()
 
     if accelerator == "gpu":
@@ -1107,28 +948,27 @@ def infer_setting(s: Settings) -> None:
     combined_normalized_output = output_dir / "test_normalized.zarr"
 
     required_outputs = [combined_output]
-    if SAVE_NORMALIZED_FIELDS:
+    if options.save_normalized_fields:
         required_outputs.append(combined_normalized_output)
 
-    if all(path.exists() for path in required_outputs) and not OVERWRITE:
-        print(
+    if all(path.exists() for path in required_outputs) and not options.force_inference:
+        logger.print(
             f"Skipping {s.output_name}: "
             f"{combined_output} already exists."
         )
         return
 
-    prediction_paths: list[tuple[int, Path]] = []
-    normalized_paths: list[tuple[int, Path]] = []
+    prediction_paths: list[tuple[int | float, Path]] = []
+    normalized_paths: list[tuple[int | float, Path]] = []
 
     for leadtime in s.leadtimes:
-        leadtime = int(leadtime)
 
-        print("=" * 80)
-        print(
+        logger.print("=" * 80)
+        logger.print(
             f"{s.output_name}: "
             f"leadtime={leadtime} {s.leadtime_unit}"
         )
-        print(f"test period: {test_start} -> {test_end}")
+        logger.print(f"test period: {test_start} -> {test_end}")
 
         explicit_split = s.split_strategy == "explicit"
         train_end = (
@@ -1153,6 +993,7 @@ def infer_setting(s: Settings) -> None:
             analysis_ds_path=s.input_an,
             leadtime=leadtime,
             leadtime_unit=s.leadtime_unit,
+            lead_period_offset=s.lead_period_offset,
             train_start=s.train_start,
             train_end=train_end,
             val_start=s.val_start if explicit_split else None,
@@ -1174,10 +1015,11 @@ def infer_setting(s: Settings) -> None:
             orography_encoding=s.orography_encoding,
             orography_ds=orography_ds,
             input_realization_avg=s.input_realization_avg,
-            interpolate_analysis=INTERPOLATE_ANALYSIS,
+            interpolate_analysis=s.interpolate_analysis,
             materialize=False,
             separate_training_by_init_period=None,
             defer_dataset_creation=False,
+            compute_climatologies=options.save_normalized_fields,
         )
 
         train_dataset = datasets["train"]
@@ -1188,10 +1030,10 @@ def infer_setting(s: Settings) -> None:
         if not isinstance(test_dataset, XarrayDataset):
             raise TypeError("Expected XarrayDataset for test data")
 
-        normalize_input, normalize_target = make_normalizers(
+        normalize_input, normalize_target = load_normalizers(
             s,
-            train_dataset,
-            datasets["val"],
+            f"exp_{leadtime}_{s.leadtime_unit.value}",
+            member=None,
         )
 
         train_dataset.sample_target_mean = s.sample_target_mean
@@ -1222,9 +1064,10 @@ def infer_setting(s: Settings) -> None:
         checkpoint = resolve_checkpoint(
             s,
             leadtime,
+            options,
         )
 
-        print(f"weights: {checkpoint}")
+        logger.info("weights: %s", checkpoint)
 
         template_model = build_net(
             name=s.net_name,
@@ -1238,6 +1081,9 @@ def infer_setting(s: Settings) -> None:
         ).to(device)
 
         del template_model
+        model.channels_last = options.channels_last and device.type == "cuda"
+        if model.channels_last:
+            model = model.to(memory_format=torch.channels_last)
 
         # Save learned convolutional kernels once, not once per sample
         if SAVE_KERNEL_WEIGHTS:
@@ -1292,7 +1138,7 @@ def infer_setting(s: Settings) -> None:
             test_dataset,
             batch_size=1,
             # batch_size=s.batch_size,
-            num_workers=0,
+            num_workers=options.torch_workers,
             shuffle=False,
             pin_memory=(accelerator == "gpu"),
             persistent_workers=False,
@@ -1302,6 +1148,8 @@ def infer_setting(s: Settings) -> None:
             accelerator=accelerator,
             devices=1,
             precision=s.trainer_precision,
+            deterministic=options.deterministic,
+            benchmark=options.cudnn_benchmark and not options.deterministic,
             logger=False,
             enable_checkpointing=False,
         )
@@ -1311,17 +1159,15 @@ def infer_setting(s: Settings) -> None:
             / f"test_corrected_{leadtime}_{s.leadtime_unit}.zarr"
         )
 
-        normalized_lead_output = lead_output.with_name(
-            f"{lead_output.stem}_normalized.zarr"
-        )
+        normalized_lead_output = normalized_prediction_store(lead_output)
 
-        if OVERWRITE:
+        if options.force_inference:
             import shutil
             for path in (lead_output, normalized_lead_output):
                 if path.exists():
                     shutil.rmtree(path)
 
-        _test(
+        test_predictions(
             test_trainer=trainer,
             s=s,
             model=model,
@@ -1332,8 +1178,8 @@ def infer_setting(s: Settings) -> None:
             preds_store=lead_output,
             fc_clim=datasets["x_clim"],
             an_clim=datasets["y_clim"],
-            save_normalized=SAVE_NORMALIZED_FIELDS,
-            log_monthly=LOG_MONTHLY,
+            save_normalized=options.save_normalized_fields,
+            log_monthly=options.log_monthly,
             latitudes=latitudes,
         )
 
@@ -1341,7 +1187,7 @@ def infer_setting(s: Settings) -> None:
             (leadtime, lead_output)
         )
 
-        if SAVE_NORMALIZED_FIELDS:
+        if options.save_normalized_fields:
             if not normalized_lead_output.exists():
                 raise FileNotFoundError(
                     f"Normalized inference output missing: {normalized_lead_output}"
@@ -1386,7 +1232,7 @@ def infer_setting(s: Settings) -> None:
         ):
             torch.mps.empty_cache()
 
-    if combined_output.exists() and OVERWRITE:
+    if combined_output.exists() and options.force_inference:
         import shutil
         shutil.rmtree(combined_output)
 
@@ -1395,8 +1241,8 @@ def infer_setting(s: Settings) -> None:
         combined_output,
     )
 
-    if SAVE_NORMALIZED_FIELDS:
-        if combined_normalized_output.exists() and OVERWRITE:
+    if options.save_normalized_fields:
+        if combined_normalized_output.exists() and options.force_inference:
             import shutil
             shutil.rmtree(combined_normalized_output)
 
@@ -1407,20 +1253,71 @@ def infer_setting(s: Settings) -> None:
 
 
 def main() -> None:
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        var_fc=set(VARIABLES),
-        region_name=set(REGIONS),
-        **FILTERS,
-    )
+    logger = configure_logging()
 
-    print(f"Found {len(settings)} matching experiment(s).")
+    use_config = INFERENCE_MODE == "standard" and USE_CONFIG
 
-    if not settings:
-        raise RuntimeError("No matching experiments found.")
+    root = CONFIG.root if use_config else EXPERIMENTS_ROOT
+    log_dir = root / "logs"
 
-    for s in settings:
-        infer_setting(s)
+    with logging_scope(
+        logger,
+        log_dir,
+        name="inference_application",
+        capture_streams=True,
+        external_loggers=LOG_EXTERNAL_LOGGERS,
+    ):
+        logger.info("Execution: %s", get_execution_id())
+        job_log = link_job_log(log_dir)
+
+        if job_log is not None:
+            logger.info("Job log: %s", job_log)
+
+        if use_config:
+            settings = []
+            for expected in CONFIG.iter_settings():
+                if not expected.config_path.is_file():
+                    raise FileNotFoundError(f"Training config missing: {expected.config_path}")
+                saved = Settings.from_json(expected.config_path)
+
+                if saved.config_hash != expected.config_hash:
+                    raise RuntimeError(f"Saved configuration differs from CONFIG: {expected.config_path}")
+
+                settings.append(saved)
+        else:
+            settings = get_experiment_configs(
+                root,
+                var_fc=set(VARIABLES),
+                region_name=set(REGIONS), **FILTERS,
+            )
+
+        logger.print(f"Found {len(settings)} matching experiment(s).")
+
+        if not settings:
+            raise RuntimeError("No matching experiments found")
+
+        if INFERENCE_MODE == "standard":
+            for s in settings:
+                if CONSOLIDATE_ONLY:
+                    consolidate_setting(s, options=STANDARD_INFERENCE)
+                else:
+                    infer_standard_setting(
+                        s,
+                        options=STANDARD_INFERENCE,
+                        consolidate=CONSOLIDATE_AFTER_INFERENCE,
+                    )
+        elif INFERENCE_MODE == "custom":
+            for s in settings:
+                with logging_scope(
+                    logger,
+                    s.exp_dir / "logs",
+                    name="custom_inference",
+                    capture_streams=True,
+                    external_loggers=LOG_EXTERNAL_LOGGERS,
+                ):
+                    infer_setting(s, options=CUSTOM_INFERENCE)
+        else:
+            raise ValueError(f"Unsupported INFERENCE_MODE={INFERENCE_MODE!r}")
 
 
 if __name__ == "__main__":
