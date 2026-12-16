@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 import gc
+import logging
 
 import numpy as np
 import pandas as pd
@@ -38,11 +39,6 @@ from earthml import (
     open_zarr,
     save_zarr,
     safe_chunk_spec,
-    configure_logging,
-    get_logger,
-    add_file_handler,
-    remove_file_handler,
-    log_renderable,
     build_net,
     diagnostics,
     save_normalized_fields,
@@ -66,6 +62,23 @@ from earthml import (
     target_to_physical,
     physical_to_target,
     reconstruct_normalized_fields,
+)
+
+from earthml.logging import (
+    get_execution_id,
+    logging_scope,
+    configure_logging,
+    get_logger,
+    log_renderable,
+    link_job_log,
+)
+
+
+# Attach Lightning child loggers separately to avoid duplicate records in the same file
+LOG_EXTERNAL_LOGGERS = ("lightning", "py.warnings") + tuple(
+    name
+    for name in ("lightning.pytorch", "lightning.fabric")
+    if not logging.getLogger(name).propagate
 )
 
 
@@ -164,7 +177,6 @@ ABLATIONS = {
     #     1300,
     #     1500,
     #     2000,
-    #     None,
     # ],
     # "sample_target_std": [
     #     "target",
@@ -203,13 +215,13 @@ ABLATIONS = {
     #     44,
     # ],
     # "target_mode": [
-    #         "analysis",
-    #         "residual",
-    #         "residual_realization",
-    #         "anomaly",
-    #         "anomaly_residual",
-    #         "anomaly_residual_realization",
-    #     ],
+    #     "analysis",
+    #     "residual",
+    #     "residual_realization",
+    #     "anomaly",
+    #     "anomaly_residual",
+    #     "anomaly_residual_realization",
+    # ],
 }
 
 # ==========================================================
@@ -217,666 +229,697 @@ ABLATIONS = {
 # ==========================================================
 
 def main() -> None:
-    # Reproducibility
-    if DETERMINISTIC:
-        torch.backends.cudnn.benchmark = False
-        torch.backends.cudnn.deterministic = True
-        torch.use_deterministic_algorithms(True)
-    else:
-        torch.backends.cudnn.benchmark = False
-        torch.backends.cudnn.deterministic = False
-        torch.use_deterministic_algorithms(False)
-
-    for region_name, region_location in REGIONS.items():
-        for var in VARIABLES:
-            if var in {"mlotst", "ssh", "sss", "t20d"}:
-                var_type_fc = "ocean"
-                reanalysis_model = "oras5"
-            else:
-                var_type_fc = "atmo"
-                reanalysis_model = "era5"
-
-            accelerator, _ = resolve_accelerator_and_device()
-
-            weather_settings = Settings(
-                root_dir=None,
-                data_root_dir=Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo"),
-                exp_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXPERIMENT_NAME}"),
-                plot_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/plots/{EXPERIMENT_NAME}"),
-
-                extra_suffix_folder="",
-
-                var_file_fc=var,
-                var_file_an=var,
-                var_fc=var,
-                var_an=var,
-
-                model_fc="forecast",
-                model_an="analysis",
-
-                lead_period_offset=0,
-
-                leadtime_unit=LeadtimeUnit.HOURS,
-                leadtimes=[
-                    12,
-                    24,
-                    36,
-                    48,
-                    60,
-                    72,
-                ],
-                seasonal_window_size=1,
-
-                # short ECMWF experiment
-                # train_start="2023-01-01",
-                # train_end="2023-05-12", # 132nd day of the year (264 train samples)
-                # val_start="2024-01-01",
-                # val_end="2024-02-05", # 36th day of the year (72 val samples)
-                # test_start="2025-01-01",
-                # # test_end="2025-10-01",
-                # test_end="2025-05-12", # same season of short exp train period
-                # train_subsamples=None,
-                # val_subsamples=None,
-
-                # long ECMWF experiment
-                # train_start="2019-10-14", # some data removed
-                # train_end="2023-12-31", # ignored if split strategy is time/random
-                # val_start="2024-01-01", # ignored if split strategy is time/random
-                # val_end="2024-12-31",
-                # test_start="2025-01-01",
-                # test_end="2025-09-30",
-                # # test_end="2025-05-12", # same season of short exp train period
-                # train_subsamples=None,
-                # val_subsamples=None,
-
-                # one year of test ECMWF experiment
-                train_start="2019-10-14", # some data removed
-                train_end="2023-10-13", # ignored if split strategy is time/random
-                val_start="2023-10-14", # ignored if split strategy is time/random
-                val_end="2024-10-13",
-                test_start="2024-10-14",
-                test_end="2025-09-30",
-                # test_end="2025-05-12", # same season of short exp train period
-                train_subsamples=None,
-                val_subsamples=None,
-                # train_subsamples=1300,
-                # val_subsamples=500,
-                # val_subsamples=72, # ablation
-
-                # separate_training_by_init_period=ClimPeriod.MONTH,
-                separate_training_by_init_period=None,
-
-                regional_training=False,
-                regional_training_lat_size=60.0,
-                regional_training_lon_size=30.0,
-                region_name=region_name,
-                region=region_location,
-
-                # clim_period=ClimPeriod.MONTH,
-                clim_period=ClimPeriod.MONTH_HOUR,
-
-                target_mode="analysis",
-
-                # seed=(41, 42),
-                # neural_repeats=2,
-                seed=42,
-                neural_repeats=1,
-
-                channel_representation="variable",
-                # output_realizations="ensemble",
-                output_realizations="deterministic",
-
-                split_strategy="explicit",
-                shuffle_train_batch=True,
-
-                normalization="full",
-
-                normalization_input_mean="channel",
-                normalization_input_std="channel",
-                normalization_target_mean="channel",
-                # normalization_target_mean=0, # residual
-                normalization_target_std="channel",
-
-                sample_target_mean="input", # only for sample modes
-                sample_target_std="input", # only for sample modes
-
-                extra_input_variables=(
-                  # "mslp",
-                  # "u10",
-                  # "v10",
-                  # "tcc",
-                  # "d2m",
-                ),
-
-                climatology_encoding=False,
-                climatology_error_encoding=False,
-                temporal_evolution_encoding=(
-                    # -4,
-                    # -3,
-                    # -2,
-                    # -1,
-                ),
-                seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
-                ensemble_encoding=False,
-                spatial_encoding=False,
-                orography_encoding=False,
-                orography_path=Path("/work/cmcc/jd19424/ML/MLBC/data/orography/era5_orography.zarr"),
-
-                input_realization_avg=False, # pass esemble mean for input
-
-                # NN
-                net_name="SmaAt_UNet",
-                smaatunet_kwargs=dict(
-                    reduction_ratio=16,
-                    depth=5,
-                    kernels_per_layer=2,
-                    conv_kernel_size=3,
-                    cbam_kernel_size=7,
-                    base_channels=64,
-                    bilinear=True,
-                    use_cbam=True,
-                    use_unet_skip_connections=True,
-                    # longitude_padding="circular", # global (seasonal)
-                    # longitude_padding="zero", # creates artifacts near the border
-                    # longitude_padding="replicate", # regional (weather)
-                ),
-
-                # smaatunet_kwargs=dict(
-                #     reduction_ratio=8,
-                #     depth=2,
-                #     kernels_per_layer=1,
-                #     base_channels=16,
-                #     bilinear=True,
-                #     use_cbam=False,
-                # ),
-
-                # net_name="ConvNeXtTransformerUNet",
-                # convnext_kwargs=dict(
-                #     encoder_depths=(1, 1, 1),
-                #     decoder_depths=(1, 1),
-                #     dims=(8, 16, 32),
-                #     drop_path_rate=0.0,
-                #     layer_scale_init_value=1e-6,
-                #     stem_stride=1,
-
-                #     transformer_depth=0, # disable transform block
-                #     # transformer_depth=1, # enable depth 1 transform block
-                #     transformer_heads=8,
-                #     transformer_mlp_ratio=4.0,
-                #     transformer_dropout=0.0,
-
-                #     refinement_depth=2,
-
-                #     # zero_init_output=True,
-                # ),
-
-                # convnext_kwargs = dict(
-                #     encoder_depths=(2, 2, 3, 3),
-                #     decoder_depths=(2, 2, 2),
-                #     dims=(32, 64, 128, 256),
-                #     stem_stride=1,
-
-                #     drop_path_rate=0.1,
-                #     layer_scale_init_value=1e-6,
-
-                #     transformer_depth=1,
-                #     transformer_heads=8,
-                #     transformer_mlp_ratio=4.0,
-                #     transformer_dropout=0.0,
-
-                #     refinement_depth=2,
-
-                #     # zero_init_output=True,
-                # ),
-
-                # Loss
-                # loss_name="MSELoss",
-                # loss_kwargs={},
-
-                # loss_name="MaskedMSELoss",
-                # loss_kwargs=dict(
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="GeoMSELoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     eps=1e-8,
-                # ),
-
-                loss_name="GeoMaskedMSELoss", # latitudes are injected automatically
-                loss_kwargs=dict(
-                    eps=1e-8,
-                ),
-
-                # loss_name="HuberLoss",
-                # loss_kwargs=dict(
-                #     delta=2.0,
-                # ),
-
-                # loss_name="VarNormMaskMSELoss",
-                # loss_kwargs=dict(
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
-                #     scale_weights=(0.1, 0.4, 0.5),
-                #     lambda_multiscale=0.5,
-                #     lambda_batch_mean=1.0,
-                #     lambda_identity=0.5,
-                #     pool_stride=3,
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
-                #     cvar_fraction=0.2,
-                #     lambda_cvar=0.2,
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     # Geographic size of each spatial patch used to compare
-                #     # corrected-model MSE against the zero-residual baseline MSE.
-                #     # Automatically converted to a grid-cell patch_size.
-                #     spatial_patch_size_degrees=10.0,
-                #     # Strength of the spatial degradation penalty relative to the
-                #     # global GeoMaskedMSE term. Larger values more strongly discourage
-                #     # local regions from becoming worse than the baseline forecast.
-                #     lambda_degradation=0.2,
-                #     # Fraction of spatial patches used for the degradation penalty.
-                #     # 0.2 means the loss focuses on the worst 20% of patches according
-                #     # to relative degradation.
-                #     degradation_fraction=0.2,
-                #     # Stabilizes relative degradation where baseline patch MSE is very
-                #     # small. The denominator is floored at 2% of the mean baseline
-                #     # patch MSE, avoiding excessively large relative penalties.
-                #     relative_floor_fraction=0.02,
-                #     # Numerical stability constant used in divisions and clamping.
-                #     eps=1e-8,
-                # ),
-
-                # init_learning_rate=1e-4,
-                init_learning_rate=1e-3,
-                # weight_decay=1e-3,
-                weight_decay=1e-4,
-                # weight_decay=0,
-                batch_size=16,
-                target_realization_avg=False,
-                fill_nan_value=0.0,
-                torch_mask="target",
-                training_norm="BatchNorm2d", # ignored for convnext (uses only LayerNorm)
-                # training_norm="GroupNorm",
-                # training_norm="LayerNorm", # unsupported for SmaAt UNet
-                train_fraction=0.90,
-                accumulate_grad_batches=2,
-                max_epochs=100,
-                early_stopping_patience=30,
-
-                torch_workers=4,
-                trainer_precision="bf16-mixed" if accelerator == "gpu" else "32-true",
-            )
-
-            seasonal_settings = Settings(
-                root_dir=Path("/Users/jacopodallaglio/ML/training/seasonal"),
-                data_root_dir=None,
-                exp_root_dir=Path(f"/Users/jacopodallaglio/ML/training/seasonal/{EXPERIMENT_NAME}"),
-                plot_root_dir=None,
-
-                extra_suffix_folder="",
-
-                var_file_fc=var,
-                var_file_an=var,
-                var_fc=var,
-                var_an=var,
-
-                model_fc=f"sps4_{var_type_fc}",
-                model_an=reanalysis_model,
-
-                lead_period_offset=-1,
-
-                leadtime_unit=LeadtimeUnit.MONTHS,
-                leadtimes=[
-                    1,
-                    2,
-                    3,
-                    4,
-                    5,
-                    6,
-                ],
-                seasonal_window_size=3,
-                # seasonal_window_size=1,
-
-                # SPS4 experiment
-                train_start="1993-01-01",
-                # train_end="2020-12-01",
-                train_end="2014-12-01",
-                val_start="2015-01-01",
-                val_end="2020-12-01",
-                test_start="2021-01-01",
-                test_end="2024-12-01",
-                train_subsamples=None,
-                val_subsamples=None,
-
-                # separate_training_by_init_period=ClimPeriod.MONTH,
-                separate_training_by_init_period=None,
-
-                regional_training=False,
-                regional_training_lat_size=60.0,
-                regional_training_lon_size=30.0,
-                region_name=region_name,
-                region=region_location,
-
-                clim_period=ClimPeriod.MONTH,
-
-                target_mode="analysis",
-
-                # seed=(41, 42),
-                # neural_repeats=2,
-                seed=42,
-                neural_repeats=1,
-
-                channel_representation="variable",
-                # output_realizations="ensemble",
-                output_realizations="deterministic",
-
-                split_strategy="explicit",
-                shuffle_train_batch=True,
-
-                normalization="full",
-
-                normalization_input_mean="channel",
-                normalization_input_std="channel",
-                normalization_target_mean="channel",
-                # normalization_target_mean=0, # residual
-                normalization_target_std="channel",
-
-                sample_target_mean="input", # only for sample modes
-                sample_target_std="input", # only for sample modes
-
-                extra_input_variables=(
-                  # "mslp",
-                  # # "t2m",
-                  # "u10",
-                  # "v10",
-                  # "tprate",
-                  # "d2m",
-                  # "sst",
-                ),
-
-                temporal_evolution_encoding=(
-                    # -2,
-                    # -1,
-                ),
-                seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
-                ensemble_encoding=False,
-                spatial_encoding=False,
-                orography_encoding=False,
-                orography_path=Path("/Users/jacopodallaglio/ML/training/seasonal/data/input/era5_orography.zarr"),
-
-                input_realization_avg=False, # pass esemble mean for input
-
-                # NN
-                net_name="SmaAt_UNet",
-                # smaatunet_kwargs=dict(
-                #     reduction_ratio=16,
-                #     depth=5,
-                #     kernels_per_layer=2,
-                #     conv_kernel_size=7,
-                #     cbam_kernel_size=7,
-                #     base_channels=64,
-                #     bilinear=True,
-                #     use_cbam=True,
-                #     use_unet_skip_connections=True,
-                #     # longitude_padding = "circular", # global (seasonal)
-                #     # longitude_padding="zero", # creates artifacts near the border
-                #     # longitude_padding = "replicate", # regional (weather)
-                # ),
-
-                # Small UNet for quick tests
-                smaatunet_kwargs=dict(
-                    reduction_ratio=8,
-                    depth=2,
-                    kernels_per_layer=1,
-                    conv_kernel_size=3,
-                    cbam_kernel_size=7,
-                    base_channels=16,
-                    bilinear=True,
-                    use_cbam=False,
-                    use_unet_skip_connections=True,
-                ),
-
-                # net_name="ConvNeXtTransformerUNet",
-                # convnext_kwargs=dict(
-                #     encoder_depths=(1, 1, 1),
-                #     decoder_depths=(1, 1),
-                #     dims=(8, 16, 32),
-                #     drop_path_rate=0.0,
-                #     layer_scale_init_value=1e-6,
-                #     stem_stride=1,
-
-                #     transformer_depth=0, # disable transform block
-                #     # transformer_depth=1, # enable depth 1 transform block
-                #     transformer_heads=8,
-                #     transformer_mlp_ratio=4.0,
-                #     transformer_dropout=0.0,
-
-                #     refinement_depth=2,
-
-                #     # zero_init_output=True,
-                # ),
-
-                # convnext_kwargs = dict(
-                #     encoder_depths=(2, 2, 3, 3),
-                #     decoder_depths=(2, 2, 2),
-                #     dims=(32, 64, 128, 256),
-                #     stem_stride=1,
-
-                #     drop_path_rate=0.1,
-                #     layer_scale_init_value=1e-6,
-
-                #     transformer_depth=1,
-                #     transformer_heads=8,
-                #     transformer_mlp_ratio=4.0,
-                #     transformer_dropout=0.0,
-
-                #     refinement_depth=2,
-
-                #     # zero_init_output=True,
-                # ),
-
-                # Loss
-                # loss_name="MSELoss",
-                # loss_kwargs={},
-
-                # loss_name="MaskedMSELoss",
-                # loss_kwargs=dict(
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="GeoMSELoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     eps=1e-8,
-                # ),
-
-                loss_name="GeoMaskedMSELoss", # latitudes are injected automatically
-                loss_kwargs=dict(
-                    eps=1e-8,
-                ),
-
-                # loss_name="HuberLoss",
-                # loss_kwargs=dict(
-                #     delta=2.0,
-                # ),
-
-                # loss_name="VarNormMaskMSELoss",
-                # loss_kwargs=dict(
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
-                #     scale_weights=(0.1, 0.4, 0.5),
-                #     lambda_multiscale=0.5,
-                #     lambda_batch_mean=1.0,
-                #     lambda_identity=0.5,
-                #     pool_stride=3,
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
-                #     cvar_fraction=0.2,
-                #     lambda_cvar=0.2,
-                #     eps=1e-8,
-                # ),
-
-                # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
-                # loss_kwargs=dict(
-                #     # Geographic size of each spatial patch used to compare
-                #     # corrected-model MSE against the zero-residual baseline MSE.
-                #     # Automatically converted to a grid-cell patch_size.
-                #     spatial_patch_size_degrees=10.0,
-                #     # Strength of the spatial degradation penalty relative to the
-                #     # global GeoMaskedMSE term. Larger values more strongly discourage
-                #     # local regions from becoming worse than the baseline forecast.
-                #     lambda_degradation=0.2,
-                #     # Fraction of spatial patches used for the degradation penalty.
-                #     # 0.2 means the loss focuses on the worst 20% of patches according
-                #     # to relative degradation.
-                #     degradation_fraction=0.2,
-                #     # Stabilizes relative degradation where baseline patch MSE is very
-                #     # small. The denominator is floored at 2% of the mean baseline
-                #     # patch MSE, avoiding excessively large relative penalties.
-                #     relative_floor_fraction=0.02,
-                #     # Numerical stability constant used in divisions and clamping.
-                #     eps=1e-8,
-                # ),
-
-                init_learning_rate=1e-3,
-                # weight_decay=1e-3,
-                weight_decay=1e-4,
-                # weight_decay=0,
-                batch_size=16,
-                target_realization_avg=False,
-                fill_nan_value=0.0,
-                torch_mask="target",
-                training_norm="BatchNorm2d", # ignored for convnext (uses only LayerNorm)
-                # training_norm="GroupNorm",
-                # training_norm="LayerNorm", # unsupported for SmaAt UNet
-                train_fraction=0.90,
-                accumulate_grad_batches=2,
-                max_epochs=50,
-                early_stopping_patience=20,
-
-                torch_workers=0,
-                trainer_precision="bf16-mixed" if accelerator == "gpu" else "32-true",
-            )
-
-            base_settings = {
-                "seasonal": seasonal_settings,
-                "weather": weather_settings,
-            }[EXPERIMENT_TYPE]
-
-            # --------------------------------------------------
-            # Generate ablation configurations
-            # --------------------------------------------------
-
-            ablation_settings = list(
-                generate_ablation_settings(
-                    base_settings,
-                    ABLATIONS,
-                    mode=ABLATION_MODE,
+    logger = configure_logging()
+
+    experiment_roots = {
+        "weather": Path(f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXPERIMENT_NAME}"),
+        "seasonal": Path(f"/Users/jacopodallaglio/ML/training/seasonal/{EXPERIMENT_NAME}"),
+    }
+
+    application_log_dir = experiment_roots[EXPERIMENT_TYPE] / "logs"
+
+    with logging_scope(
+        logger,
+        application_log_dir,
+        name="application",
+        capture_streams=True,
+        external_loggers=LOG_EXTERNAL_LOGGERS,
+    ):
+        logger.info("Execution: %s", get_execution_id())
+
+        job_log = link_job_log(application_log_dir)
+
+        if job_log is not None:
+            logger.info("Job log: %s", job_log)
+
+        # Reproducibility
+        if DETERMINISTIC:
+            torch.backends.cudnn.benchmark = False
+            torch.backends.cudnn.deterministic = True
+            torch.use_deterministic_algorithms(True)
+        else:
+            torch.backends.cudnn.benchmark = False
+            torch.backends.cudnn.deterministic = False
+            torch.use_deterministic_algorithms(False)
+
+        for region_name, region_location in REGIONS.items():
+            for var in VARIABLES:
+                if var in {"mlotst", "ssh", "sss", "t20d"}:
+                    var_type_fc = "ocean"
+                    reanalysis_model = "oras5"
+                else:
+                    var_type_fc = "atmo"
+                    reanalysis_model = "era5"
+
+                accelerator, _ = resolve_accelerator_and_device()
+
+                weather_settings = Settings(
+                    root_dir=None,
+                    data_root_dir=Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo"),
+                    exp_root_dir=experiment_roots["weather"],
+                    plot_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/plots/{EXPERIMENT_NAME}"),
+
+                    extra_suffix_folder="",
+                    # extra_suffix_folder="depth5_baseC64RR16_CKS7",
+
+                    var_file_fc=var,
+                    var_file_an=var,
+                    var_fc=var,
+                    var_an=var,
+
+                    model_fc="forecast",
+                    model_an="analysis",
+
+                    lead_period_offset=0,
+
+                    leadtime_unit=LeadtimeUnit.HOURS,
+                    leadtimes=[
+                        12,
+                        24,
+                        36,
+                        48,
+                        60,
+                        72,
+                    ],
+                    seasonal_window_size=1,
+
+                    # short ECMWF experiment
+                    # train_start="2023-01-01",
+                    # train_end="2023-05-12", # 132nd day of the year (264 train samples)
+                    # val_start="2024-01-01",
+                    # val_end="2024-02-05", # 36th day of the year (72 val samples)
+                    # test_start="2025-01-01",
+                    # # test_end="2025-10-01",
+                    # test_end="2025-05-12", # same season of short exp train period
+                    # train_subsamples=None,
+                    # val_subsamples=None,
+
+                    # long ECMWF experiment
+                    # train_start="2019-10-14", # some data removed
+                    # train_end="2023-12-31", # ignored if split strategy is time/random
+                    # val_start="2024-01-01", # ignored if split strategy is time/random
+                    # val_end="2024-12-31",
+                    # test_start="2025-01-01",
+                    # test_end="2025-09-30",
+                    # # test_end="2025-05-12", # same season of short exp train period
+                    # train_subsamples=None,
+                    # val_subsamples=None,
+
+                    # one year of test ECMWF experiment
+                    train_start="2019-10-14", # some data removed
+                    train_end="2023-10-13", # ignored if split strategy is time/random
+                    val_start="2023-10-14", # ignored if split strategy is time/random
+                    val_end="2024-10-13",
+                    test_start="2024-10-14",
+                    test_end="2025-09-30",
+                    # test_end="2025-05-12", # same season of short exp train period
+                    train_subsamples=None,
+                    val_subsamples=None,
+                    # train_subsamples=264,
+                    # val_subsamples=128,
+                    # val_subsamples=72, # ablation
+
+                    # separate_training_by_init_period=ClimPeriod.MONTH,
+                    separate_training_by_init_period=None,
+
+                    regional_training=False,
+                    regional_training_lat_size=60.0,
+                    regional_training_lon_size=30.0,
+                    region_name=region_name,
+                    region=region_location,
+
+                    # clim_period=ClimPeriod.MONTH,
+                    clim_period=ClimPeriod.MONTH_HOUR,
+
+                    target_mode="residual",
+
+                    # seed=(41, 42),
+                    # neural_repeats=2,
+                    seed=42,
+                    neural_repeats=1,
+
+                    channel_representation="variable",
+                    # output_realizations="ensemble",
+                    output_realizations="deterministic",
+
+                    split_strategy="explicit",
+                    shuffle_train_batch=True,
+
+                    normalization="full",
+
+                    normalization_input_mean="channel",
+                    normalization_input_std="channel",
+                    # normalization_target_mean="channel",
+                    normalization_target_mean=0, # residual
+                    normalization_target_std="channel",
+
+                    sample_target_mean="input", # only for sample modes
+                    sample_target_std="input", # only for sample modes
+
+                    extra_input_variables=(
+                        # "mslp",
+                        # # "t2m",
+                        # "u10",
+                        # "v10",
+                        # "tcc",
+                        # "d2m",
+                    ),
+
+                    climatology_encoding=False,
+                    climatology_error_encoding=False,
+                    temporal_evolution_encoding=(
+                        # -4,
+                        # -3,
+                        # -2,
+                        # -1,
+                    ),
+                    seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
+                    ensemble_encoding=False,
+                    spatial_encoding=False,
+                    orography_encoding=False,
+                    orography_path=Path("/work/cmcc/jd19424/ML/MLBC/data/orography/era5_orography.zarr"),
+
+                    input_realization_avg=False, # pass esemble mean for input
+
+                    # NN
+                    net_name="SmaAt_UNet",
+                    smaatunet_kwargs=dict(
+                        reduction_ratio=16,
+                        depth=5,
+                        kernels_per_layer=2,
+                        conv_kernel_size=7,
+                        cbam_kernel_size=7,
+                        base_channels=64,
+                        bilinear=True,
+                        use_cbam=True,
+                        use_unet_skip_connections=True,
+                        # longitude_padding="circular", # global (seasonal)
+                        # longitude_padding="zero", # creates artifacts near the border
+                        # longitude_padding="replicate", # regional (weather)
+                    ),
+
+                    # Small UNet for quick tests
+                    # smaatunet_kwargs=dict(
+                    #     reduction_ratio=8,
+                    #     depth=2,
+                    #     kernels_per_layer=1,
+                    #     conv_kernel_size=3,
+                    #     cbam_kernel_size=7,
+                    #     base_channels=16,
+                    #     bilinear=True,
+                    #     use_cbam=False,
+                    #     use_unet_skip_connections=True,
+                    # ),
+
+                    # net_name="ConvNeXtTransformerUNet",
+                    # convnext_kwargs=dict(
+                    #     encoder_depths=(1, 1, 1),
+                    #     decoder_depths=(1, 1),
+                    #     dims=(8, 16, 32),
+                    #     drop_path_rate=0.0,
+                    #     layer_scale_init_value=1e-6,
+                    #     stem_stride=1,
+
+                    #     transformer_depth=0, # disable transform block
+                    #     # transformer_depth=1, # enable depth 1 transform block
+                    #     transformer_heads=8,
+                    #     transformer_mlp_ratio=4.0,
+                    #     transformer_dropout=0.0,
+
+                    #     refinement_depth=2,
+
+                    #     # zero_init_output=True,
+                    # ),
+
+                    # convnext_kwargs = dict(
+                    #     encoder_depths=(2, 2, 3, 3),
+                    #     decoder_depths=(2, 2, 2),
+                    #     dims=(32, 64, 128, 256),
+                    #     stem_stride=1,
+
+                    #     drop_path_rate=0.1,
+                    #     layer_scale_init_value=1e-6,
+
+                    #     transformer_depth=1,
+                    #     transformer_heads=8,
+                    #     transformer_mlp_ratio=4.0,
+                    #     transformer_dropout=0.0,
+
+                    #     refinement_depth=2,
+
+                    #     # zero_init_output=True,
+                    # ),
+
+                    # Loss
+                    # loss_name="MSELoss",
+                    # loss_kwargs={},
+
+                    # loss_name="MaskedMSELoss",
+                    # loss_kwargs=dict(
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="GeoMSELoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     eps=1e-8,
+                    # ),
+
+                    loss_name="GeoMaskedMSELoss", # latitudes are injected automatically
+                    loss_kwargs=dict(
+                        eps=1e-8,
+                    ),
+
+                    # loss_name="HuberLoss",
+                    # loss_kwargs=dict(
+                    #     delta=2.0,
+                    # ),
+
+                    # loss_name="VarNormMaskMSELoss",
+                    # loss_kwargs=dict(
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
+                    #     scale_weights=(0.1, 0.4, 0.5),
+                    #     lambda_multiscale=0.5,
+                    #     lambda_batch_mean=1.0,
+                    #     lambda_identity=0.5,
+                    #     pool_stride=3,
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
+                    #     cvar_fraction=0.2,
+                    #     lambda_cvar=0.2,
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     # Geographic size of each spatial patch used to compare
+                    #     # corrected-model MSE against the zero-residual baseline MSE.
+                    #     # Automatically converted to a grid-cell patch_size.
+                    #     spatial_patch_size_degrees=10.0,
+                    #     # Strength of the spatial degradation penalty relative to the
+                    #     # global GeoMaskedMSE term. Larger values more strongly discourage
+                    #     # local regions from becoming worse than the baseline forecast.
+                    #     lambda_degradation=0.2,
+                    #     # Fraction of spatial patches used for the degradation penalty.
+                    #     # 0.2 means the loss focuses on the worst 20% of patches according
+                    #     # to relative degradation.
+                    #     degradation_fraction=0.2,
+                    #     # Stabilizes relative degradation where baseline patch MSE is very
+                    #     # small. The denominator is floored at 2% of the mean baseline
+                    #     # patch MSE, avoiding excessively large relative penalties.
+                    #     relative_floor_fraction=0.02,
+                    #     # Numerical stability constant used in divisions and clamping.
+                    #     eps=1e-8,
+                    # ),
+
+                    # init_learning_rate=1e-4,
+                    init_learning_rate=1e-3,
+                    # weight_decay=1e-4,
+                    weight_decay=1e-2,
+                    # weight_decay=0,
+                    batch_size=16,
+                    target_realization_avg=False,
+                    fill_nan_value=0.0,
+                    torch_mask="target",
+                    training_norm="BatchNorm2d", # ignored for convnext (uses only LayerNorm)
+                    # training_norm="GroupNorm",
+                    # training_norm="LayerNorm", # unsupported for SmaAt UNet
+                    train_fraction=0.90,
+                    accumulate_grad_batches=2,
+                    # max_epochs=2,
+                    # early_stopping_patience=2,
+                    max_epochs=100,
+                    early_stopping_patience=30,
+
+                    torch_workers=4,
+                    trainer_precision="bf16-mixed" if accelerator == "gpu" else "32-true",
                 )
-            )
 
-            # Extra experiments
-            # if EXPERIMENT_TYPE == "weather":
-            #     fixed_experiments = {
-            #         "fixed_centered": (273.15, 1.0),
-            #         "fixed_standardized": (273.15, 20.0),
-            #     }
+                seasonal_settings = Settings(
+                    root_dir=Path("/Users/jacopodallaglio/ML/training/seasonal"),
+                    data_root_dir=None,
+                    exp_root_dir=experiment_roots["seasonal"],
+                    plot_root_dir=None,
 
-            #     for name, (mean, std) in fixed_experiments.items():
-            #         ablation_settings.append(
-            #             (
-            #                 name,
-            #                 replace(
-            #                     base_settings,
-            #                     normalization_mode="fixed",
-            #                     fixed_input_mean=mean,
-            #                     fixed_input_std=std,
-            #                     fixed_target_mean=mean,
-            #                     fixed_target_std=std,
-            #                 ),
-            #             )
-            #         )
+                    extra_suffix_folder="",
 
-            total_configs = len(ablation_settings)
+                    var_file_fc=var,
+                    var_file_an=var,
+                    var_fc=var,
+                    var_an=var,
 
-            if ABLATIONS:
-                # Check for collisions
-                paths = [
-                    replace(
+                    model_fc=f"sps4_{var_type_fc}",
+                    model_an=reanalysis_model,
+
+                    lead_period_offset=-1,
+
+                    leadtime_unit=LeadtimeUnit.MONTHS,
+                    leadtimes=[
+                        1,
+                        2,
+                        3,
+                        4,
+                        5,
+                        6,
+                    ],
+                    seasonal_window_size=3,
+                    # seasonal_window_size=1,
+
+                    # SPS4 experiment
+                    train_start="1993-01-01",
+                    # train_end="2020-12-01",
+                    train_end="2014-12-01",
+                    val_start="2015-01-01",
+                    val_end="2020-12-01",
+                    test_start="2021-01-01",
+                    test_end="2024-12-01",
+                    train_subsamples=None,
+                    val_subsamples=None,
+
+                    # separate_training_by_init_period=ClimPeriod.MONTH,
+                    separate_training_by_init_period=None,
+
+                    regional_training=False,
+                    regional_training_lat_size=60.0,
+                    regional_training_lon_size=30.0,
+                    region_name=region_name,
+                    region=region_location,
+
+                    clim_period=ClimPeriod.MONTH,
+
+                    target_mode="analysis",
+
+                    # seed=(41, 42),
+                    # neural_repeats=2,
+                    seed=42,
+                    neural_repeats=1,
+
+                    channel_representation="variable",
+                    # output_realizations="ensemble",
+                    output_realizations="deterministic",
+
+                    split_strategy="explicit",
+                    shuffle_train_batch=True,
+
+                    normalization="full",
+
+                    normalization_input_mean="channel",
+                    normalization_input_std="channel",
+                    normalization_target_mean="channel",
+                    # normalization_target_mean=0, # residual
+                    normalization_target_std="channel",
+
+                    sample_target_mean="input", # only for sample modes
+                    sample_target_std="input", # only for sample modes
+
+                    extra_input_variables=(
+                      # "mslp",
+                      # # "t2m",
+                      # "u10",
+                      # "v10",
+                      # "tprate",
+                      # "d2m",
+                      # "sst",
+                    ),
+
+                    temporal_evolution_encoding=(
+                        # -2,
+                        # -1,
+                    ),
+                    seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
+                    ensemble_encoding=False,
+                    spatial_encoding=False,
+                    orography_encoding=False,
+                    orography_path=Path("/Users/jacopodallaglio/ML/training/seasonal/data/input/era5_orography.zarr"),
+
+                    input_realization_avg=False, # pass esemble mean for input
+
+                    # NN
+                    net_name="SmaAt_UNet",
+                    # smaatunet_kwargs=dict(
+                    #     reduction_ratio=16,
+                    #     depth=5,
+                    #     kernels_per_layer=2,
+                    #     conv_kernel_size=7,
+                    #     cbam_kernel_size=7,
+                    #     base_channels=64,
+                    #     bilinear=True,
+                    #     use_cbam=True,
+                    #     use_unet_skip_connections=True,
+                    #     # longitude_padding = "circular", # global (seasonal)
+                    #     # longitude_padding="zero", # creates artifacts near the border
+                    #     # longitude_padding = "replicate", # regional (weather)
+                    # ),
+
+                    # Small UNet for quick tests
+                    smaatunet_kwargs=dict(
+                        reduction_ratio=8,
+                        depth=2,
+                        kernels_per_layer=1,
+                        conv_kernel_size=3,
+                        cbam_kernel_size=7,
+                        base_channels=16,
+                        bilinear=True,
+                        use_cbam=False,
+                        use_unet_skip_connections=True,
+                    ),
+
+                    # net_name="ConvNeXtTransformerUNet",
+                    # convnext_kwargs=dict(
+                    #     encoder_depths=(1, 1, 1),
+                    #     decoder_depths=(1, 1),
+                    #     dims=(8, 16, 32),
+                    #     drop_path_rate=0.0,
+                    #     layer_scale_init_value=1e-6,
+                    #     stem_stride=1,
+
+                    #     transformer_depth=0, # disable transform block
+                    #     # transformer_depth=1, # enable depth 1 transform block
+                    #     transformer_heads=8,
+                    #     transformer_mlp_ratio=4.0,
+                    #     transformer_dropout=0.0,
+
+                    #     refinement_depth=2,
+
+                    #     # zero_init_output=True,
+                    # ),
+
+                    # convnext_kwargs = dict(
+                    #     encoder_depths=(2, 2, 3, 3),
+                    #     decoder_depths=(2, 2, 2),
+                    #     dims=(32, 64, 128, 256),
+                    #     stem_stride=1,
+
+                    #     drop_path_rate=0.1,
+                    #     layer_scale_init_value=1e-6,
+
+                    #     transformer_depth=1,
+                    #     transformer_heads=8,
+                    #     transformer_mlp_ratio=4.0,
+                    #     transformer_dropout=0.0,
+
+                    #     refinement_depth=2,
+
+                    #     # zero_init_output=True,
+                    # ),
+
+                    # Loss
+                    # loss_name="MSELoss",
+                    # loss_kwargs={},
+
+                    # loss_name="MaskedMSELoss",
+                    # loss_kwargs=dict(
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="GeoMSELoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     eps=1e-8,
+                    # ),
+
+                    loss_name="GeoMaskedMSELoss", # latitudes are injected automatically
+                    loss_kwargs=dict(
+                        eps=1e-8,
+                    ),
+
+                    # loss_name="HuberLoss",
+                    # loss_kwargs=dict(
+                    #     delta=2.0,
+                    # ),
+
+                    # loss_name="VarNormMaskMSELoss",
+                    # loss_kwargs=dict(
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
+                    #     scale_weights=(0.1, 0.4, 0.5),
+                    #     lambda_multiscale=0.5,
+                    #     lambda_batch_mean=1.0,
+                    #     lambda_identity=0.5,
+                    #     pool_stride=3,
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
+                    #     cvar_fraction=0.2,
+                    #     lambda_cvar=0.2,
+                    #     eps=1e-8,
+                    # ),
+
+                    # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
+                    # loss_kwargs=dict(
+                    #     # Geographic size of each spatial patch used to compare
+                    #     # corrected-model MSE against the zero-residual baseline MSE.
+                    #     # Automatically converted to a grid-cell patch_size.
+                    #     spatial_patch_size_degrees=10.0,
+                    #     # Strength of the spatial degradation penalty relative to the
+                    #     # global GeoMaskedMSE term. Larger values more strongly discourage
+                    #     # local regions from becoming worse than the baseline forecast.
+                    #     lambda_degradation=0.2,
+                    #     # Fraction of spatial patches used for the degradation penalty.
+                    #     # 0.2 means the loss focuses on the worst 20% of patches according
+                    #     # to relative degradation.
+                    #     degradation_fraction=0.2,
+                    #     # Stabilizes relative degradation where baseline patch MSE is very
+                    #     # small. The denominator is floored at 2% of the mean baseline
+                    #     # patch MSE, avoiding excessively large relative penalties.
+                    #     relative_floor_fraction=0.02,
+                    #     # Numerical stability constant used in divisions and clamping.
+                    #     eps=1e-8,
+                    # ),
+
+                    init_learning_rate=1e-3,
+                    # weight_decay=1e-3,
+                    weight_decay=1e-4,
+                    # weight_decay=0,
+                    batch_size=16,
+                    target_realization_avg=False,
+                    fill_nan_value=0.0,
+                    torch_mask="target",
+                    training_norm="BatchNorm2d", # ignored for convnext (uses only LayerNorm)
+                    # training_norm="GroupNorm",
+                    # training_norm="LayerNorm", # unsupported for SmaAt UNet
+                    train_fraction=0.90,
+                    accumulate_grad_batches=2,
+                    max_epochs=50,
+                    early_stopping_patience=20,
+
+                    torch_workers=0,
+                    trainer_precision="bf16-mixed" if accelerator == "gpu" else "32-true",
+                )
+
+                base_settings = {
+                    "seasonal": seasonal_settings,
+                    "weather": weather_settings,
+                }[EXPERIMENT_TYPE]
+
+                # --------------------------------------------------
+                # Generate ablation configurations
+                # --------------------------------------------------
+
+                ablation_settings = list(
+                    generate_ablation_settings(
+                        base_settings,
+                        ABLATIONS,
+                        mode=ABLATION_MODE,
+                    )
+                )
+
+                # Extra experiments
+                # if EXPERIMENT_TYPE == "weather":
+                #     fixed_experiments = {
+                #         "fixed_centered": (273.15, 1.0),
+                #         "fixed_standardized": (273.15, 20.0),
+                #     }
+
+                #     for name, (mean, std) in fixed_experiments.items():
+                #         ablation_settings.append(
+                #             (
+                #                 name,
+                #                 replace(
+                #                     base_settings,
+                #                     normalization_mode="fixed",
+                #                     fixed_input_mean=mean,
+                #                     fixed_input_std=std,
+                #                     fixed_target_mean=mean,
+                #                     fixed_target_std=std,
+                #                 ),
+                #             )
+                #         )
+
+                total_configs = len(ablation_settings)
+
+                if ABLATIONS:
+                    # Check for collisions
+                    paths = [
+                        replace(
+                            s,
+                            extra_suffix_folder=(
+                                f"{s.extra_suffix_folder}_{name}".strip("_")
+                                if name
+                                else s.extra_suffix_folder
+                            ),
+                        ).exp_dir
+                        for name, s in ablation_settings
+                    ]
+
+                    if len(paths) != len(set(paths)):
+                        raise ValueError("Ablation configurations produce duplicate output paths")
+
+                    logger.print("=" * 80)
+                    logger.print(
+                        f"Generated {total_configs} configurations "
+                        f"for variable={var}, region={region_name}"
+                    )
+                    logger.print(f"Ablation mode: {ABLATION_MODE}")
+                    logger.print("=" * 80)
+
+                # --------------------------------------------------
+                # Run configurations
+                # --------------------------------------------------
+
+                for index, (ablation_name, s) in enumerate(
+                    ablation_settings,
+                    start=1,
+                ):
+                    s = replace(
                         s,
                         extra_suffix_folder=(
-                            f"{s.extra_suffix_folder}_{name}".strip("_")
-                            if name
+                            f"{s.extra_suffix_folder}_{ablation_name}".strip("_")
+                            if ablation_name
                             else s.extra_suffix_folder
                         ),
-                    ).exp_dir
-                    for name, s in ablation_settings
-                ]
+                    )
 
-                if len(paths) != len(set(paths)):
-                    raise ValueError("Ablation configurations produce duplicate output paths")
+                    logger.print("=" * 80)
+                    logger.print(f"Variable: {s.var_fc}")
+                    logger.print(f"Region: {s.region_name}")
+                    if ABLATIONS:
+                        logger.print(f"Ablation: {ablation_name}")
+                    logger.print(f" Configuration {index}/{total_configs}")
+                    logger.print(f" Output: {s.exp_dir}")
+                    logger.print("=" * 80)
 
-                print("=" * 80)
-                print(
-                    f"Generated {total_configs} configurations "
-                    f"for variable={var}, region={region_name}"
-                )
-                print(f"Ablation mode: {ABLATION_MODE}")
-                print("=" * 80)
-
-            # --------------------------------------------------
-            # Run configurations
-            # --------------------------------------------------
-
-            for index, (ablation_name, s) in enumerate(
-                ablation_settings,
-                start=1,
-            ):
-                s = replace(
-                    s,
-                    extra_suffix_folder=(
-                        f"{s.extra_suffix_folder}_{ablation_name}".strip("_")
-                        if ablation_name
-                        else s.extra_suffix_folder
-                    ),
-                )
-
-                print("=" * 80)
-                print(f"Variable: {s.var_fc}")
-                print(f"Region: {s.region_name}")
-                if ABLATIONS:
-                    print(f"Ablation: {ablation_name}")
-                print(f" Configuration {index}/{total_configs}")
-                print(f" Output: {s.exp_dir}")
-                print("=" * 80)
-
-                train(
-                    s,
-                    dry_run=DRY_RUN,
-                    force_retrain=FORCE_RETRAIN,
-                    force_test=FORCE_TEST,
-                    interpolate_analysis=False if EXPERIMENT_TYPE=="weather" else True,
-                )
+                    train(
+                        s,
+                        dry_run=DRY_RUN,
+                        force_retrain=FORCE_RETRAIN,
+                        force_test=FORCE_TEST,
+                        interpolate_analysis=False if EXPERIMENT_TYPE=="weather" else True,
+                    )
 
 # ==========================================================
 # Train
@@ -892,588 +935,595 @@ def train(
     log_monthly: bool = False,
     debug_month_sampler: bool = False,
 ) -> None:
-    logger = configure_logging()
+    logger = get_logger()
 
-    logger.print("=" * 80)
-    logger.print(
-        f"Starting training for "
-        f"variable={s.var_fc}, "
-        f"region={s.region_name}"
-    )
-    logger.print(
-        f"Experiment: {s.output_name}"
-    )
-    logger.print(
-        f"Lead times: {s.leadtimes} {s.leadtime_unit.value}"
-    )
-    logger.print(
-        f"Training subsamples: {s.train_subsamples}"
-    )
-    logger.print("=" * 80)
-
-    accelerator, device = resolve_accelerator_and_device()
-
-    if accelerator == "gpu":
-        torch.set_float32_matmul_precision("high")
-
-    dataset_kwargs = dataset_kwargs_from_settings(s)
-
-    s.make_dirs()
-
-    config_differences = s.check_existing_config()
-
-    if config_differences:
+    with logging_scope(
+        logger,
+        s.exp_dir / "logs",
+        name="experiment",
+        capture_streams=True,
+        external_loggers=LOG_EXTERNAL_LOGGERS,
+    ):
+        logger.print("=" * 80)
         logger.print(
-            "[yellow]Existing experiment configuration differs "
-            "from the current configuration:[/yellow]"
+            f"Starting training for "
+            f"variable={s.var_fc}, "
+            f"region={s.region_name}"
         )
+        logger.print(
+            f"Experiment: {s.output_name}"
+        )
+        logger.print(
+            f"Lead times: {s.leadtimes} {s.leadtime_unit.value}"
+        )
+        logger.print(
+            f"Training subsamples: {s.train_subsamples}"
+        )
+        logger.print("=" * 80)
 
-        for name, (old_value, new_value) in config_differences.items():
+        accelerator, device = resolve_accelerator_and_device()
+
+        if accelerator == "gpu":
+            torch.set_float32_matmul_precision("high")
+
+        dataset_kwargs = dataset_kwargs_from_settings(s)
+
+        s.make_dirs()
+
+        config_differences = s.check_existing_config()
+
+        if config_differences:
             logger.print(
-                f"  {name}: "
-                f"[red]{old_value!r}[/red] -> "
-                f"[green]{new_value!r}[/green]"
+                "[yellow]Existing experiment configuration differs "
+                "from the current configuration:[/yellow]"
             )
 
-        if not force_retrain:
-            raise RuntimeError(
-                "Experiment configuration has changed. "
-                "Set force_retrain=True to replace the existing experiment."
-            )
-
-        logger.print(
-            "[yellow]force_retrain=True: accepting the new "
-            "configuration and retraining the experiment.[/yellow]"
-        )
-
-    s.save_config()
-
-    if dry_run:
-        return
-
-    neural_members: tuple[NeuralMember | None, ...] = (
-        s.neural_members
-        if s.neural_ensemble
-        else (None,)
-    )
-
-    train_pred_paths: list[PredictionRecord] = []
-    val_pred_paths: list[PredictionRecord] = []
-    test_pred_paths: list[PredictionRecord] = []
-
-    if s.regional_training:
-        region_boxes = make_regional_boxes(
-            full_region=s.region,
-            lat_size=s.regional_training_lat_size,
-            lon_size=s.regional_training_lon_size,
-        )
-    else:
-        region_boxes = [{s.region_name: s.region}]
-
-    if s.separate_training_by_init_period is None:
-        total_exps = len(region_boxes) * len(s.leadtimes)
-    elif s.separate_training_by_init_period == ClimPeriod.MONTH:
-        total_exps = len(region_boxes) * len(s.leadtimes) * 12
-    else:
-        raise NotImplementedError(
-            "Currently only monthly separate training is supported."
-        )
-
-    current_exp = 0
-
-    # TODO understand and possibly simplify this section
-    # Dataset preparation is expensive (Zarr opening, period/leadtime selection,
-    # interpolation, climatology and target construction). Build it once per
-    # leadtime for the full requested domain, then create cheap spatial/monthly
-    # xarray views for the individual experiments.
-    for lt in s.leadtimes:
-        explicit_split = s.split_strategy == "explicit"
-
-        # First resolve completed experiments without touching the input data.
-        # Pending entries keep their experiment number so progress reporting is
-        # unchanged even when only part of a run needs to be resumed.
-        pending_experiments: list[
-            tuple[int, str, dict[str, tuple[float, float]] | None, str | None]
-        ] = []
-
-        for regional_entry in region_boxes:
-            if len(regional_entry) != 1:
-                raise ValueError(
-                    "Each regional entry must contain exactly one region"
-                )
-
-            regional_name, regional_location = next(
-                iter(regional_entry.items())
-            )
-
-            if s.separate_training_by_init_period is None:
-                init_periods = [None]
-            elif s.separate_training_by_init_period == ClimPeriod.MONTH:
-                init_periods = list(range(1, 13))
-            else:
-                raise NotImplementedError(
-                    "Currently only monthly separate training is supported."
-                )
-
-            for init_period in init_periods:
-                exp_name = f"exp_{lt}_{s.leadtime_unit.value}"
-
-                if init_period is not None:
-                    exp_name += (
-                        f"_{s.separate_training_by_init_period.value}_"
-                        f"{init_period}"
-                    )
-
-                if s.regional_training:
-                    exp_name += f"_{regional_name}"
-
-                current_exp += 1
-                exp_number = current_exp
-
-                # Check exp is complete
-                complete = (
-                    not force_retrain
-                    and not force_test
-                    and all(
-                        experiment_is_complete(
-                            s,
-                            exp_name,
-                            explicit_split=explicit_split,
-                            member=member,
-                        )
-                        for member in neural_members
-                    )
-                )
-
-                if not complete:
-                    pending_experiments.append(
-                        (
-                            exp_number,
-                            regional_name,
-                            regional_location,
-                            init_period,
-                        )
-                    )
-                    continue
-
+            for name, (old_value, new_value) in config_differences.items():
                 logger.print(
-                    f"[green]Skipping experiment "
-                    f"{exp_number}/{total_exps}: {exp_name} "
-                    f"is already complete.[/green]"
+                    f"  {name}: "
+                    f"[red]{old_value!r}[/red] -> "
+                    f"[green]{new_value!r}[/green]"
                 )
 
-                for member in neural_members:
-                    train_store, val_store, test_store = experiment_stores(
-                        s,
-                        exp_name,
-                        member=member,
-                    )
+            if not force_retrain:
+                raise RuntimeError(
+                    "Experiment configuration has changed. "
+                    "Set force_retrain=True to replace the existing experiment."
+                )
 
-                    train_pred_paths.append(
-                        (int(lt), init_period, regional_name, member, train_store)
-                    )
+            logger.print(
+                "[yellow]force_retrain=True: accepting the new "
+                "configuration and retraining the experiment.[/yellow]"
+            )
 
-                    if explicit_split:
-                        val_pred_paths.append(
-                            (int(lt), init_period, regional_name, member, val_store)
-                        )
+        s.save_config()
 
-                    test_pred_paths.append(
-                        (int(lt), init_period, regional_name, member, test_store)
-                    )
+        if dry_run:
+            return
 
-        if not pending_experiments:
-            continue
-
-        # Regional training needs raw xarray pairs so every region can be a cheap
-        # spatial view of this common leadtime dataset. Per-period training needs
-        # the same for cheap monthly views.
-        defer_dataset_creation = (
-            s.regional_training
-            or s.separate_training_by_init_period is not None
+        neural_members: tuple[NeuralMember | None, ...] = (
+            s.neural_members
+            if s.neural_ensemble
+            else (None,)
         )
 
-        dataset_d: LeadtimeDatasets | None = None
-        regional_views: dict[
-            str,
-            tuple[
-                XarrayPair,
-                XarrayPair | None,
-                XarrayPair,
-                xr.Dataset | None,
-                xr.Dataset | None,
-            ],
-        ] = {}
+        train_pred_paths: list[PredictionRecord] = []
+        val_pred_paths: list[PredictionRecord] = []
+        test_pred_paths: list[PredictionRecord] = []
 
-        orography_ds = None
-        try:
-            orography_ds = (
-                xr.open_zarr(s.orography_path)
-                if s.orography_encoding and s.orography_path is not None
-                else None
+        if s.regional_training:
+            region_boxes = make_regional_boxes(
+                full_region=s.region,
+                lat_size=s.regional_training_lat_size,
+                lon_size=s.regional_training_lon_size,
+            )
+        else:
+            region_boxes = [{s.region_name: s.region}]
+
+        if s.separate_training_by_init_period is None:
+            total_exps = len(region_boxes) * len(s.leadtimes)
+        elif s.separate_training_by_init_period == ClimPeriod.MONTH:
+            total_exps = len(region_boxes) * len(s.leadtimes) * 12
+        else:
+            raise NotImplementedError(
+                "Currently only monthly separate training is supported."
             )
 
-            dataset_d = make_leadtime_datasets(
-                s=s,
-                leadtime=lt,
-                interpolate_analysis=interpolate_analysis,
-                materialize=False,
-                orography_ds=orography_ds,
-                defer_dataset_creation=defer_dataset_creation,
-                compute_climatologies=SAVE_NORMALIZED_FIELDS,
-            )
+        current_exp = 0
 
-            for (
-                exp_number,
-                regional_name,
-                regional_location,
-                init_period,
-            ) in pending_experiments:
-                exp_name = f"exp_{lt}_{s.leadtime_unit.value}"
+        # TODO understand and possibly simplify this section
+        # Dataset preparation is expensive (Zarr opening, period/leadtime selection,
+        # interpolation, climatology and target construction). Build it once per
+        # leadtime for the full requested domain, then create cheap spatial/monthly
+        # xarray views for the individual experiments.
+        for lt in s.leadtimes:
+            explicit_split = s.split_strategy == "explicit"
 
-                if init_period is not None:
-                    exp_name += (
-                        f"_{s.separate_training_by_init_period.value}_"
-                        f"{init_period}"
+            # First resolve completed experiments without touching the input data.
+            # Pending entries keep their experiment number so progress reporting is
+            # unchanged even when only part of a run needs to be resumed.
+            pending_experiments: list[
+                tuple[int, str, dict[str, tuple[float, float]] | None, str | None]
+            ] = []
+
+            for regional_entry in region_boxes:
+                if len(regional_entry) != 1:
+                    raise ValueError(
+                        "Each regional entry must contain exactly one region"
                     )
 
-                if s.regional_training:
-                    exp_name += f"_{regional_name}"
+                regional_name, regional_location = next(
+                    iter(regional_entry.items())
+                )
 
-                if defer_dataset_creation:
-                    train_pair = dataset_d["train"]
-                    val_pair = dataset_d["val"]
-                    test_pair = dataset_d["test"]
-
-                    if isinstance(train_pair, XarrayDataset):
-                        raise TypeError("Expected raw train xarray pair")
-                    if isinstance(test_pair, XarrayDataset):
-                        raise TypeError("Expected raw test xarray pair")
-                    if (
-                        val_pair is not None
-                        and isinstance(val_pair, XarrayDataset)
-                    ):
-                        raise TypeError("Expected raw validation xarray pair")
-
-                    # Select/filter each region only once per leadtime. The
-                    # resulting datasets remain lazy views backed by the common
-                    # leadtime datasets. Region-specific valid-sample filtering
-                    # preserves the behavior of the previous region-first path.
-                    if regional_name not in regional_views:
-                        regional_train_pair = select_region_pair(
-                            train_pair,
-                            regional_location,
-                        )
-                        regional_test_pair = select_region_pair(
-                            test_pair,
-                            regional_location,
-                        )
-                        regional_val_pair = (
-                            select_region_pair(val_pair, regional_location)
-                            if val_pair is not None
-                            else None
-                        )
-
-                        train_x, train_y = drop_zero_valid_target_samples(
-                            regional_train_pair["x"],
-                            regional_train_pair["y"],
-                            label=f"train ({regional_name})",
-                        )
-                        test_x, test_y = drop_zero_valid_target_samples(
-                            regional_test_pair["x"],
-                            regional_test_pair["y"],
-                            label=f"test ({regional_name})",
-                        )
-
-                        regional_train_pair = {"x": train_x, "y": train_y}
-                        regional_test_pair = {"x": test_x, "y": test_y}
-
-                        if regional_val_pair is not None:
-                            val_x, val_y = drop_zero_valid_target_samples(
-                                regional_val_pair["x"],
-                                regional_val_pair["y"],
-                                label=f"validation ({regional_name})",
-                            )
-                            regional_val_pair = {"x": val_x, "y": val_y}
-
-                        regional_x_clim = (
-                            select_region(
-                                dataset_d["x_clim"],
-                                regional_location,
-                            )
-                            if dataset_d["x_clim"] is not None
-                            else None
-                        )
-                        regional_y_clim = (
-                            select_region(
-                                dataset_d["y_clim"],
-                                regional_location,
-                            )
-                            if dataset_d["y_clim"] is not None
-                            else None
-                        )
-
-                        regional_views[regional_name] = (
-                            regional_train_pair,
-                            regional_val_pair,
-                            regional_test_pair,
-                            regional_x_clim,
-                            regional_y_clim,
-                        )
-                    else:
-                        (
-                            regional_train_pair,
-                            regional_val_pair,
-                            regional_test_pair,
-                            regional_x_clim,
-                            regional_y_clim,
-                        ) = regional_views[regional_name]
-
-                    if init_period is None:
-                        train_dataset = XarrayDataset(
-                            regional_train_pair["x"],
-                            regional_train_pair["y"],
-                            **dataset_kwargs,
-                        )
-                        test_dataset = XarrayDataset(
-                            regional_test_pair["x"],
-                            regional_test_pair["y"],
-                            **dataset_kwargs,
-                        )
-                        val_dataset = (
-                            XarrayDataset(
-                                regional_val_pair["x"],
-                                regional_val_pair["y"],
-                                **dataset_kwargs,
-                            )
-                            if regional_val_pair is not None
-                            else None
-                        )
-                    else:
-                        month = int(init_period)
-                        logger.print(
-                            f"Generating datasets for initialization month {month}"
-                        )
-
-                        train_dataset = make_init_month_dataset(
-                            regional_train_pair["x"],
-                            regional_train_pair["y"],
-                            month,
-                            dataset_kwargs=dataset_kwargs,
-                        )
-                        test_dataset = make_init_month_dataset(
-                            regional_test_pair["x"],
-                            regional_test_pair["y"],
-                            month,
-                            dataset_kwargs=dataset_kwargs,
-                        )
-
-                        val_dataset = None
-                        if regional_val_pair is not None:
-                            val_dataset = make_init_month_dataset(
-                                regional_val_pair["x"],
-                                regional_val_pair["y"],
-                                month,
-                                dataset_kwargs=dataset_kwargs,
-                            )
-
-                    x_clim = regional_x_clim
-                    y_clim = regional_y_clim
+                if s.separate_training_by_init_period is None:
+                    init_periods = [None]
+                elif s.separate_training_by_init_period == ClimPeriod.MONTH:
+                    init_periods = list(range(1, 13))
                 else:
-                    train_dataset = dataset_d["train"]
-                    val_dataset = dataset_d["val"]
-                    test_dataset = dataset_d["test"]
+                    raise NotImplementedError(
+                        "Currently only monthly separate training is supported."
+                    )
 
-                    if not isinstance(train_dataset, XarrayDataset):
-                        raise TypeError("Expected a full training XarrayDataset")
-                    if not isinstance(test_dataset, XarrayDataset):
-                        raise TypeError("Expected a full test XarrayDataset")
-                    if (
-                        val_dataset is not None
-                        and not isinstance(val_dataset, XarrayDataset)
-                    ):
-                        raise TypeError(
-                            "Expected a full validation XarrayDataset"
+                for init_period in init_periods:
+                    exp_name = f"exp_{lt}_{s.leadtime_unit.value}"
+
+                    if init_period is not None:
+                        exp_name += (
+                            f"_{s.separate_training_by_init_period.value}_"
+                            f"{init_period}"
                         )
 
-                    x_clim = dataset_d["x_clim"]
-                    y_clim = dataset_d["y_clim"]
+                    if s.regional_training:
+                        exp_name += f"_{regional_name}"
 
-                for member in neural_members:
-                    if (
+                    current_exp += 1
+                    exp_number = current_exp
+
+                    # Check exp is complete
+                    complete = (
                         not force_retrain
                         and not force_test
-                        and experiment_is_complete(
-                            s,
-                            exp_name,
-                            explicit_split=explicit_split,
-                            member=member,
+                        and all(
+                            experiment_is_complete(
+                                s,
+                                exp_name,
+                                explicit_split=explicit_split,
+                                member=member,
+                            )
+                            for member in neural_members
                         )
-                    ):
+                    )
+
+                    if not complete:
+                        pending_experiments.append(
+                            (
+                                exp_number,
+                                regional_name,
+                                regional_location,
+                                init_period,
+                            )
+                        )
+                        continue
+
+                    logger.print(
+                        f"[green]Skipping experiment "
+                        f"{exp_number}/{total_exps}: {exp_name} "
+                        f"is already complete.[/green]"
+                    )
+
+                    for member in neural_members:
                         train_store, val_store, test_store = experiment_stores(
                             s,
                             exp_name,
                             member=member,
                         )
 
-                    else:
-                        train_store, val_store, test_store = _core_train(
-                            s=s,
-                            exp_name=exp_name,
-                            region_name=regional_name,
-                            exp_ratio=(exp_number, total_exps),
-                            train_dataset=train_dataset,
-                            val_dataset=val_dataset,
-                            test_dataset=test_dataset,
-                            x_clim=x_clim,
-                            y_clim=y_clim,
-                            source_initialization_times=dataset_d["source_initialization_times"],
-                            force_retrain=force_retrain,
-                            force_test=force_test,
-                            dry_run=dry_run,
-                            interpolate_analysis=interpolate_analysis,
-                            device=device,
-                            accelerator=accelerator,
-                            leadtime=lt,
-                            close_datasets=False,
-                            train_subsamples=s.train_subsamples,
-                            val_subsamples=s.val_subsamples,
-                            log_monthly=log_monthly,
-                            debug_month_sampler=debug_month_sampler,
-                            member=member,
+                        train_pred_paths.append(
+                            (int(lt), init_period, regional_name, member, train_store)
                         )
 
-                    train_pred_paths.append(
-                        (int(lt), init_period, regional_name, member, train_store)
-                    )
+                        if explicit_split:
+                            val_pred_paths.append(
+                                (int(lt), init_period, regional_name, member, val_store)
+                            )
 
-                    if val_dataset is not None:
-                        val_pred_paths.append(
-                            (int(lt), init_period, regional_name, member, val_store)
+                        test_pred_paths.append(
+                            (int(lt), init_period, regional_name, member, test_store)
                         )
 
-                    test_pred_paths.append(
-                        (int(lt), init_period, regional_name, member, test_store)
-                    )
-
-                for dataset in (train_dataset, val_dataset, test_dataset):
-                    if dataset is not None:
-                        dataset.transform_x = None
-                        dataset.transform_y = None
-
-                if defer_dataset_creation:
-                    del train_dataset, val_dataset, test_dataset
-                    del x_clim, y_clim
-                    gc.collect()
-
-        finally:
-            regional_views.clear()
-
-            if dataset_d is not None:
-                for key in ("train", "val", "test"):
-                    dataset = dataset_d[key]
-
-                    if dataset is None:
-                        continue
-
-                    if isinstance(dataset, XarrayDataset):
-                        datasets = (
-                            dataset.input_ds,
-                            dataset.target_ds,
-                        )
-                    else:
-                        datasets = (
-                            dataset["x"],
-                            dataset["y"],
-                        )
-
-                    for ds in datasets:
-                        try:
-                            ds.close()
-                        except Exception:
-                            pass
-
-                for clim_ds in (
-                    dataset_d["x_clim"],
-                    dataset_d["y_clim"],
-                ):
-                    if clim_ds is not None:
-                        try:
-                            clim_ds.close()
-                        except Exception:
-                            pass
-
-                del dataset_d
-
-            if orography_ds is not None:
-                try:
-                    orography_ds.close()
-                except Exception:
-                    pass
-
-            gc.collect()
-
-    # Combine leadtimes, regions and initialization periods
-    _combine_predictions(
-        s=s,
-        data_type="train",
-        pred_records=train_pred_paths,
-    )
-
-    if val_pred_paths:
-        _combine_predictions(
-            s=s,
-            data_type="val",
-            pred_records=val_pred_paths,
-        )
-
-    _combine_predictions(
-        s=s,
-        data_type="test",
-        pred_records=test_pred_paths,
-    )
-
-    # Combine normalized input, target and prediction
-    if SAVE_NORMALIZED_FIELDS:
-        for data_type, records in (
-            ("train", train_pred_paths),
-            ("val", val_pred_paths),
-            ("test", test_pred_paths),
-        ):
-            if not records:
+            if not pending_experiments:
                 continue
 
-            normalized_records = [
-                (
-                    leadtime,
-                    init_period,
+            # Regional training needs raw xarray pairs so every region can be a cheap
+            # spatial view of this common leadtime dataset. Per-period training needs
+            # the same for cheap monthly views.
+            defer_dataset_creation = (
+                s.regional_training
+                or s.separate_training_by_init_period is not None
+            )
+
+            dataset_d: LeadtimeDatasets | None = None
+            regional_views: dict[
+                str,
+                tuple[
+                    XarrayPair,
+                    XarrayPair | None,
+                    XarrayPair,
+                    xr.Dataset | None,
+                    xr.Dataset | None,
+                ],
+            ] = {}
+
+            orography_ds = None
+            try:
+                orography_ds = (
+                    xr.open_zarr(s.orography_path)
+                    if s.orography_encoding and s.orography_path is not None
+                    else None
+                )
+
+                dataset_d = make_leadtime_datasets(
+                    s=s,
+                    leadtime=lt,
+                    interpolate_analysis=interpolate_analysis,
+                    materialize=False,
+                    orography_ds=orography_ds,
+                    defer_dataset_creation=defer_dataset_creation,
+                    compute_climatologies=SAVE_NORMALIZED_FIELDS,
+                )
+
+                for (
+                    exp_number,
                     regional_name,
-                    member,
-                    path.with_name(
-                        f"{path.stem}_normalized.zarr"
-                    ),
-                )
-                for leadtime, init_period, regional_name, member, path in records
-            ]
+                    regional_location,
+                    init_period,
+                ) in pending_experiments:
+                    exp_name = f"exp_{lt}_{s.leadtime_unit.value}"
 
-            missing = [
-                path
-                for _, _, _, _, path in normalized_records
-                if not path.exists()
-            ]
+                    if init_period is not None:
+                        exp_name += (
+                            f"_{s.separate_training_by_init_period.value}_"
+                            f"{init_period}"
+                        )
 
-            if missing:
-                raise FileNotFoundError(
-                    f"Missing normalized fields for {data_type}: "
-                    f"{missing}"
-                )
+                    if s.regional_training:
+                        exp_name += f"_{regional_name}"
 
+                    if defer_dataset_creation:
+                        train_pair = dataset_d["train"]
+                        val_pair = dataset_d["val"]
+                        test_pair = dataset_d["test"]
+
+                        if isinstance(train_pair, XarrayDataset):
+                            raise TypeError("Expected raw train xarray pair")
+                        if isinstance(test_pair, XarrayDataset):
+                            raise TypeError("Expected raw test xarray pair")
+                        if (
+                            val_pair is not None
+                            and isinstance(val_pair, XarrayDataset)
+                        ):
+                            raise TypeError("Expected raw validation xarray pair")
+
+                        # Select/filter each region only once per leadtime. The
+                        # resulting datasets remain lazy views backed by the common
+                        # leadtime datasets. Region-specific valid-sample filtering
+                        # preserves the behavior of the previous region-first path.
+                        if regional_name not in regional_views:
+                            regional_train_pair = select_region_pair(
+                                train_pair,
+                                regional_location,
+                            )
+                            regional_test_pair = select_region_pair(
+                                test_pair,
+                                regional_location,
+                            )
+                            regional_val_pair = (
+                                select_region_pair(val_pair, regional_location)
+                                if val_pair is not None
+                                else None
+                            )
+
+                            train_x, train_y = drop_zero_valid_target_samples(
+                                regional_train_pair["x"],
+                                regional_train_pair["y"],
+                                label=f"train ({regional_name})",
+                            )
+                            test_x, test_y = drop_zero_valid_target_samples(
+                                regional_test_pair["x"],
+                                regional_test_pair["y"],
+                                label=f"test ({regional_name})",
+                            )
+
+                            regional_train_pair = {"x": train_x, "y": train_y}
+                            regional_test_pair = {"x": test_x, "y": test_y}
+
+                            if regional_val_pair is not None:
+                                val_x, val_y = drop_zero_valid_target_samples(
+                                    regional_val_pair["x"],
+                                    regional_val_pair["y"],
+                                    label=f"validation ({regional_name})",
+                                )
+                                regional_val_pair = {"x": val_x, "y": val_y}
+
+                            regional_x_clim = (
+                                select_region(
+                                    dataset_d["x_clim"],
+                                    regional_location,
+                                )
+                                if dataset_d["x_clim"] is not None
+                                else None
+                            )
+                            regional_y_clim = (
+                                select_region(
+                                    dataset_d["y_clim"],
+                                    regional_location,
+                                )
+                                if dataset_d["y_clim"] is not None
+                                else None
+                            )
+
+                            regional_views[regional_name] = (
+                                regional_train_pair,
+                                regional_val_pair,
+                                regional_test_pair,
+                                regional_x_clim,
+                                regional_y_clim,
+                            )
+                        else:
+                            (
+                                regional_train_pair,
+                                regional_val_pair,
+                                regional_test_pair,
+                                regional_x_clim,
+                                regional_y_clim,
+                            ) = regional_views[regional_name]
+
+                        if init_period is None:
+                            train_dataset = XarrayDataset(
+                                regional_train_pair["x"],
+                                regional_train_pair["y"],
+                                **dataset_kwargs,
+                            )
+                            test_dataset = XarrayDataset(
+                                regional_test_pair["x"],
+                                regional_test_pair["y"],
+                                **dataset_kwargs,
+                            )
+                            val_dataset = (
+                                XarrayDataset(
+                                    regional_val_pair["x"],
+                                    regional_val_pair["y"],
+                                    **dataset_kwargs,
+                                )
+                                if regional_val_pair is not None
+                                else None
+                            )
+                        else:
+                            month = int(init_period)
+                            logger.print(
+                                f"Generating datasets for initialization month {month}"
+                            )
+
+                            train_dataset = make_init_month_dataset(
+                                regional_train_pair["x"],
+                                regional_train_pair["y"],
+                                month,
+                                dataset_kwargs=dataset_kwargs,
+                            )
+                            test_dataset = make_init_month_dataset(
+                                regional_test_pair["x"],
+                                regional_test_pair["y"],
+                                month,
+                                dataset_kwargs=dataset_kwargs,
+                            )
+
+                            val_dataset = None
+                            if regional_val_pair is not None:
+                                val_dataset = make_init_month_dataset(
+                                    regional_val_pair["x"],
+                                    regional_val_pair["y"],
+                                    month,
+                                    dataset_kwargs=dataset_kwargs,
+                                )
+
+                        x_clim = regional_x_clim
+                        y_clim = regional_y_clim
+                    else:
+                        train_dataset = dataset_d["train"]
+                        val_dataset = dataset_d["val"]
+                        test_dataset = dataset_d["test"]
+
+                        if not isinstance(train_dataset, XarrayDataset):
+                            raise TypeError("Expected a full training XarrayDataset")
+                        if not isinstance(test_dataset, XarrayDataset):
+                            raise TypeError("Expected a full test XarrayDataset")
+                        if (
+                            val_dataset is not None
+                            and not isinstance(val_dataset, XarrayDataset)
+                        ):
+                            raise TypeError(
+                                "Expected a full validation XarrayDataset"
+                            )
+
+                        x_clim = dataset_d["x_clim"]
+                        y_clim = dataset_d["y_clim"]
+
+                    for member in neural_members:
+                        if (
+                            not force_retrain
+                            and not force_test
+                            and experiment_is_complete(
+                                s,
+                                exp_name,
+                                explicit_split=explicit_split,
+                                member=member,
+                            )
+                        ):
+                            train_store, val_store, test_store = experiment_stores(
+                                s,
+                                exp_name,
+                                member=member,
+                            )
+
+                        else:
+                            train_store, val_store, test_store = _core_train(
+                                s=s,
+                                exp_name=exp_name,
+                                region_name=regional_name,
+                                exp_ratio=(exp_number, total_exps),
+                                train_dataset=train_dataset,
+                                val_dataset=val_dataset,
+                                test_dataset=test_dataset,
+                                x_clim=x_clim,
+                                y_clim=y_clim,
+                                source_initialization_times=dataset_d["source_initialization_times"],
+                                force_retrain=force_retrain,
+                                force_test=force_test,
+                                dry_run=dry_run,
+                                interpolate_analysis=interpolate_analysis,
+                                device=device,
+                                accelerator=accelerator,
+                                leadtime=lt,
+                                close_datasets=False,
+                                train_subsamples=s.train_subsamples,
+                                val_subsamples=s.val_subsamples,
+                                log_monthly=log_monthly,
+                                debug_month_sampler=debug_month_sampler,
+                                member=member,
+                            )
+
+                        train_pred_paths.append(
+                            (int(lt), init_period, regional_name, member, train_store)
+                        )
+
+                        if val_dataset is not None:
+                            val_pred_paths.append(
+                                (int(lt), init_period, regional_name, member, val_store)
+                            )
+
+                        test_pred_paths.append(
+                            (int(lt), init_period, regional_name, member, test_store)
+                        )
+
+                    for dataset in (train_dataset, val_dataset, test_dataset):
+                        if dataset is not None:
+                            dataset.transform_x = None
+                            dataset.transform_y = None
+
+                    if defer_dataset_creation:
+                        del train_dataset, val_dataset, test_dataset
+                        del x_clim, y_clim
+                        gc.collect()
+
+            finally:
+                regional_views.clear()
+
+                if dataset_d is not None:
+                    for key in ("train", "val", "test"):
+                        dataset = dataset_d[key]
+
+                        if dataset is None:
+                            continue
+
+                        if isinstance(dataset, XarrayDataset):
+                            datasets = (
+                                dataset.input_ds,
+                                dataset.target_ds,
+                            )
+                        else:
+                            datasets = (
+                                dataset["x"],
+                                dataset["y"],
+                            )
+
+                        for ds in datasets:
+                            try:
+                                ds.close()
+                            except Exception:
+                                pass
+
+                    for clim_ds in (
+                        dataset_d["x_clim"],
+                        dataset_d["y_clim"],
+                    ):
+                        if clim_ds is not None:
+                            try:
+                                clim_ds.close()
+                            except Exception:
+                                pass
+
+                    del dataset_d
+
+                if orography_ds is not None:
+                    try:
+                        orography_ds.close()
+                    except Exception:
+                        pass
+
+                gc.collect()
+
+        # Combine leadtimes, regions and initialization periods
+        _combine_predictions(
+            s=s,
+            data_type="train",
+            pred_records=train_pred_paths,
+        )
+
+        if val_pred_paths:
             _combine_predictions(
                 s=s,
-                data_type=data_type,
-                pred_records=normalized_records,
-                output_suffix="normalized",
+                data_type="val",
+                pred_records=val_pred_paths,
             )
+
+        _combine_predictions(
+            s=s,
+            data_type="test",
+            pred_records=test_pred_paths,
+        )
+
+        # Combine normalized input, target and prediction
+        if SAVE_NORMALIZED_FIELDS:
+            for data_type, records in (
+                ("train", train_pred_paths),
+                ("val", val_pred_paths),
+                ("test", test_pred_paths),
+            ):
+                if not records:
+                    continue
+
+                normalized_records = [
+                    (
+                        leadtime,
+                        init_period,
+                        regional_name,
+                        member,
+                        path.with_name(
+                            f"{path.stem}_normalized.zarr"
+                        ),
+                    )
+                    for leadtime, init_period, regional_name, member, path in records
+                ]
+
+                missing = [
+                    path
+                    for _, _, _, _, path in normalized_records
+                    if not path.exists()
+                ]
+
+                if missing:
+                    raise FileNotFoundError(
+                        f"Missing normalized fields for {data_type}: "
+                        f"{missing}"
+                    )
+
+                _combine_predictions(
+                    s=s,
+                    data_type=data_type,
+                    pred_records=normalized_records,
+                    output_suffix="normalized",
+                )
 
 # ==========================================================
 # Core train functionality
@@ -1504,474 +1554,458 @@ def _core_train(
     debug_month_sampler: bool = False,
     member: NeuralMember | None = None,
 ):
-    # ----------------------------------------------------------
-    # Startup
-    # ----------------------------------------------------------
-
-    # Neural ensemble setup
-    suffix = neural_member_suffix(member)
-    member_seed = (
-        member[0]
-        if member is not None
-        else s.seed
-    )
-    L.seed_everything(member_seed, workers=True)
-
-    # Create exp dirs
-    exp_dir = s.exp_dir / exp_name
-    weights_dir = exp_dir / "weights"
-    checkpoints_dir = exp_dir / "checkpoints"
-    log_file = exp_dir / "logs" / f"run{suffix}.log"
-
-    for directory in (
-        weights_dir,
-        checkpoints_dir,
-        log_file.parent,
-    ):
-        directory.mkdir(exist_ok=True, parents=True)
-
-    # Start logging
     logger = get_logger()
-    file_handler = add_file_handler(
+    suffix = neural_member_suffix(member)
+    exp_dir = s.exp_dir / exp_name
+
+    with logging_scope(
         logger,
-        log_file,
-        external_loggers=(
-            "lightning.pytorch",
-        ),
-    )
-
-    # Raise early for SpatialDegradationMSELoss special target requirement
-    if (
-        s.loss_name == "SpatialDegradationMSELoss"
-        and s.target_mode not in {
-            "residual",
-            "residual_realization",
-            "anomaly_residual",
-            "anomaly_residual_realization",
-        }
+        exp_dir / "logs",
+        name=f"run{suffix}",
+        capture_streams=True,
+        external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
-        raise ValueError(
-            "SpatialDegradationMSELoss requires a residual target mode."
-        )
-
-    # Tensorboard
-    tb_logger = TensorBoardLogger(
-        save_dir=s.exp_dir / "tensorboard",
-        name=f"{exp_name}{suffix}",
-        version="",
-        default_hp_metric=False,
-        # log_graph=True,
-    )
-
-    tb_logger.log_hyperparams(
-        {
-            "leadtime": leadtime,
-            "network": s.net_name,
-            "loss": s.loss_name,
-            "learning_rate": s.init_learning_rate,
-            "weight_decay": s.weight_decay,
-            "batch_size": s.batch_size,
-            "effective_batch_size": (
-                s.batch_size * s.accumulate_grad_batches
-            ),
-            "normalization": s.normalization,
-            "normalization_input_mean": s.normalization_input_mean,
-            "normalization_input_std": s.normalization_input_std,
-            "normalization_target_mean": s.normalization_target_mean,
-            "normalization_target_std": s.normalization_target_std,
-            "sample_target_mean": s.sample_target_mean,
-            "sample_target_std": s.sample_target_std,
-            "temporal_evolution_encoding": str(s.temporal_evolution_encoding),
-            "seasonal_encoding": s.seasonal_encoding,
-            "target_mode": s.target_mode,
-            "neural_seed": member_seed,
-            "neural_repeat": member[1] if member is not None else 0,
-        }
-    )
-
-    # Initialize
-    train_trainer = None
-    test_trainer = None
-    model = None
-    train_datamodule = None
-    success = False
-
-    try:
-        logger.print("=" * 80)
-        logger.print(
-            f"Starting experiment {exp_name} "
-            f"({exp_ratio[0]} / {exp_ratio[1]})"
-        )
-
-        if member is not None:
-            member_index = s.neural_members.index(member) + 1
-
-            logger.print(
-                f"Neural member {member_index}/{len(s.neural_members)} "
-                f"(seed={member[0]}, repeat={member[1]})"
-            )
-
-        logger.print("Lead time:", leadtime)
-
-        # Set weight file names
-        weights_file = weights_dir / f"weights{suffix}.ckpt"
-        last_checkpoint = checkpoints_dir / f"last{suffix}.ckpt"
-
-        # Set Zarr file names
-        train_store, val_store, test_store = experiment_stores(
-            s,
-            exp_name,
-            member=member,
-        )
-
-        normalized_stores = [
-            path.with_name(f"{path.stem}_normalized.zarr")
-            for path in (
-                train_store,
-                test_store,
-                *([val_store] if val_dataset is not None else []),
-            )
-        ]
-
-        # Logic flow
-        training_complete_file = exp_dir / f"training_complete{suffix}" # state file name
-
-        should_train = (
-            force_retrain
-            or not training_complete_file.exists()
-        )
-
-        should_test = (
-            force_retrain
-            or force_test
-            or not train_store.exists()
-            or not test_store.exists()
-            or (
-                val_dataset is not None
-                and not val_store.exists()
-            )
-            or (
-                SAVE_NORMALIZED_FIELDS
-                and any(not path.exists() for path in normalized_stores)
-            )
-        )
-
-        if force_retrain:
-            logger.print(f"[yellow]Force retrain enabled for leadtime {leadtime}.[/yellow]")
-            weights_file.unlink(missing_ok=True)
-            last_checkpoint.unlink(missing_ok=True)
-            training_complete_file.unlink(missing_ok=True)
-
-        # Calculate latitudes for loss, net and metrics
-        lat_dim = train_dataset.target_ds.earthml.guessed_dims.latitude
-        latitudes = torch.as_tensor(
-            train_dataset.target_ds[lat_dim].values,
-            dtype=torch.float32,
-        )
-
         # ----------------------------------------------------------
-        # Loss
+        # Startup
         # ----------------------------------------------------------
 
-        # Grid-dependent loss configuration
-        grid_spacing = abs(
-            float(
-                train_dataset.target_ds[lat_dim]
-                .diff(lat_dim)
-                .median()
-                .values
-            )
+        # Neural ensemble setup
+        member_seed = (
+            member[0]
+            if member is not None
+            else s.seed
         )
+        L.seed_everything(member_seed, workers=True)
 
-        loss_kwargs = dict(s.loss_kwargs)
+        # Create exp dirs
+        weights_dir = exp_dir / "weights"
+        checkpoints_dir = exp_dir / "checkpoints"
 
-        losses_with_latitudes = {
-            "GeoMSELoss",
-            "GeoMaskedMSELoss",
-            "GeoMaskedMSEMultiScaleLoss",
-            "SpatialCVaRMSELoss",
-            "SpatialDegradationMSELoss",
-        }
+        for directory in (
+            weights_dir,
+            checkpoints_dir,
+        ):
+            directory.mkdir(exist_ok=True, parents=True)
 
-        if s.loss_name in losses_with_latitudes:
-            loss_kwargs["latitudes"] = latitudes
-
-        if "spatial_patch_size_degrees" in loss_kwargs:
-            spatial_patch_size_degrees = float(
-                loss_kwargs.pop("spatial_patch_size_degrees")
-            )
-            if spatial_patch_size_degrees <= 0:
-                raise ValueError(
-                    "spatial_patch_size_degrees must be positive"
-                )
-            loss_kwargs["patch_size"] = max(
-                1,
-                round(spatial_patch_size_degrees / grid_spacing),
-            )
-
-        if s.loss_name == "GeoMaskedMSEMultiScaleLoss":
-            if "scales_degrees" not in loss_kwargs:
-                raise ValueError(
-                    "GeoMaskedMSEMultiScaleLoss requires "
-                    "loss_kwargs['scales_degrees']"
-                )
-
-            scales_degrees = loss_kwargs.pop("scales_degrees")
-            pool_kernel_sizes = []
-
-            for scale_degrees in scales_degrees:
-                kernel_size = max(
-                    3,
-                    round(float(scale_degrees) / grid_spacing),
-                )
-
-                if kernel_size % 2 == 0:
-                    kernel_size += 1
-
-                pool_kernel_sizes.append(kernel_size)
-
-            loss_kwargs["pool_kernel_sizes"] = tuple(
-                pool_kernel_sizes
-            )
-
-        base_loss_params = {
-            "loss": loss_kwargs,
-            "net": {},
-        }
-
-        # ----------------------------------------------------------
-        # Torch model init
-        # ----------------------------------------------------------
-
-        # Set input channels
-        n_channels = train_dataset.x.shape[1]
-        n_classes = train_dataset.y.shape[1] # TODO not sure this works if realization_as_channel is True
-
-        # Initialize model args with defaults that will be overwritten by s.extra_net_kwargs
-        longitude_padding = "circular" if region_name=="World" else "replicate"
-        common_net_kwargs = {
-            "learning_rate": s.init_learning_rate,
-            "weight_decay": s.weight_decay,
-            "loss": s.loss_name,
-            "loss_params": base_loss_params,
-            "norm": s.training_norm,
-            "supervised": True,
-            "latitudes": latitudes,
-            "n_channels": n_channels,
-            "n_classes": n_classes,
-            "longitude_padding": longitude_padding,
-            "zero_init_output": True if s.target_mode in (
+        # Raise early for SpatialDegradationMSELoss special target requirement
+        if (
+            s.loss_name == "SpatialDegradationMSELoss"
+            and s.target_mode not in {
                 "residual",
                 "residual_realization",
                 "anomaly_residual",
                 "anomaly_residual_realization",
-            ) else False,
-        }
-
-        net_kwargs = {
-            **common_net_kwargs,
-            **s.extra_net_kwargs,
-        }
-
-        # Init model
-        model = build_net(
-            name=s.net_name,
-            **net_kwargs,
-        ).to(device)
-
-        # ----------------------------------------------------------
-        # Datamodule init
-        # ----------------------------------------------------------
-
-        # Create train datamodule including train and validation dataset split logic
-        train_datamodule = SplitDataModule(
-            train_dataset=train_dataset,
-            val_dataset=val_dataset,
-            train_fraction=s.train_fraction,
-            batch_size=s.batch_size,
-            seed=member_seed,
-            num_workers=s.torch_workers,
-            split_strategy=s.split_strategy,
-            shuffle_train=s.shuffle_train_batch,
-            pin_memory=None, # True if CUDA available
-            persistent_workers=None, # True if num_workers > 0
-            drop_last_train=False,
-            group_batches_by_month=False,
-            # group_batches_by_month=(s.normalization == "monthly"),
-            train_subsamples=train_subsamples,
-            val_subsamples=val_subsamples,
-        )
-
-        # Triger setup(stage="fit") in SplitDataModule to get indices (normally L.Trainer calls it internally later)
-        train_datamodule.setup("fit")
-
-        # ----------------------------------------------------------
-        # Normalization
-        # ----------------------------------------------------------
-
-        if s.normalization != "full":
-            raise NotImplementedError(
-                "Monthly normalization has not yet been migrated."
+            }
+        ):
+            raise ValueError(
+                "SpatialDegradationMSELoss requires a residual target mode."
             )
 
-        # Normalize
-        normalize_input = Normalize(
-            mean=s.normalization_input_mean,
-            std=s.normalization_input_std,
-        ).fit(
-            train_datamodule.train_dataset,
-            dim="x",
-            filepath=weights_dir / f"normalize_input{suffix}.joblib",
+        # Tensorboard
+        tb_logger = TensorBoardLogger(
+            save_dir=s.exp_dir / "tensorboard",
+            name=f"{exp_name}{suffix}",
+            version="",
+            default_hp_metric=False,
+            # log_graph=True,
         )
 
-        normalize_target = Normalize(
-            mean=s.normalization_target_mean,
-            std=s.normalization_target_std,
-        ).fit(
-            train_datamodule.train_dataset,
-            dim="y",
-            filepath=weights_dir / f"normalize_target{suffix}.joblib",
+        tb_logger.log_hyperparams(
+            {
+                "leadtime": leadtime,
+                "network": s.net_name,
+                "loss": s.loss_name,
+                "learning_rate": s.init_learning_rate,
+                "weight_decay": s.weight_decay,
+                "batch_size": s.batch_size,
+                "effective_batch_size": (
+                    s.batch_size * s.accumulate_grad_batches
+                ),
+                "normalization": s.normalization,
+                "normalization_input_mean": s.normalization_input_mean,
+                "normalization_input_std": s.normalization_input_std,
+                "normalization_target_mean": s.normalization_target_mean,
+                "normalization_target_std": s.normalization_target_std,
+                "sample_target_mean": s.sample_target_mean,
+                "sample_target_std": s.sample_target_std,
+                "temporal_evolution_encoding": str(s.temporal_evolution_encoding),
+                "seasonal_encoding": s.seasonal_encoding,
+                "target_mode": s.target_mode,
+                "neural_seed": member_seed,
+                "neural_repeat": member[1] if member is not None else 0,
+            }
         )
 
-        # Source of dynamic target normalization statistics
-        train_dataset.sample_target_mean = s.sample_target_mean
-        train_dataset.sample_target_std = s.sample_target_std
+        # Initialize
+        train_trainer = None
+        test_trainer = None
+        model = None
+        train_datamodule = None
+        success = False
 
-        if val_dataset is not None:
-            val_dataset.sample_target_mean = s.sample_target_mean
-            val_dataset.sample_target_std = s.sample_target_std
+        try:
+            logger.print("=" * 80)
+            logger.print(
+                f"Starting experiment {exp_name} "
+                f"({exp_ratio[0]} / {exp_ratio[1]})"
+            )
 
-        # Attach transformations
-        train_datamodule.train_dataset.transform_x = normalize_input
-        train_datamodule.train_dataset.transform_y = normalize_target
+            if member is not None:
+                member_index = s.neural_members.index(member) + 1
 
-        if train_datamodule.val_dataset is not None:
-            train_datamodule.val_dataset.transform_x = normalize_input
-            train_datamodule.val_dataset.transform_y = normalize_target
-
-        # ----------------------------------------------------------
-        # Debug info
-        # ----------------------------------------------------------
-
-        # DEBUG dataset sample
-        # dataset = train_datamodule.train_dataset
-
-        # # Raw sample (before normalization)
-        # x_raw = dataset.x[0].clone()
-        # y_raw = dataset.y[0].clone()
-
-        # # Transformed sample (after normalization)
-        # x, y, mask, month = dataset[0]
-
-        # print(f"\nSample 0 | month={month} | valid={mask.float().mean():.2%}")
-        # print(f"Input: {tuple(x.shape)} | Target: {tuple(y.shape)}")
-
-        # for label, raw, transformed, channels in (
-        #     ("INPUT", x_raw, x, dataset.tensor_input_channels),
-        #     ("TARGET", y_raw, y, dataset.target_channels),
-        # ):
-        #     print(f"\n{label}")
-        #     for i, channel in enumerate(channels):
-        #         a = raw[i]
-        #         b = transformed[i]
-        #         print(
-        #             f"{i:2d} {channel.name:35s} "
-        #             f"normalize={str(channel.normalize):5s} "
-        #             f"raw={a.mean():8.3f} ± {a.std():7.3f} "
-        #             f"norm={b.mean():8.3f} ± {b.std():7.3f} "
-        #             f"Δ={(b - a).abs().mean():8.3f}"
-        #         )
-
-        # Get indices for print info
-        train_idx = train_datamodule.train_indices
-        val_idx = train_datamodule.val_indices
-
-        if debug_month_sampler:
-            loader = train_datamodule.train_dataloader()
-            dataset = train_datamodule.train_dataset
-
-            time_dim = dataset.input_ds.earthml.guessed_dims.time
-            times_base = dataset.input_ds[time_dim].values
-
-            realization_dim = dataset.input_ds.earthml.guessed_dims.realization
-
-            if (
-                realization_dim is not None
-                and realization_dim in dataset.input_ds.dims
-                and dataset.channel_representation in {"variable", "init_period"}
-            ):
-                n_realizations = dataset.input_ds.sizes[realization_dim]
-                sample_times = np.repeat(times_base, n_realizations)
-            else:
-                sample_times = times_base
-
-            if len(sample_times) != len(dataset):
-                raise RuntimeError(
-                    f"Cannot align sample times: "
-                    f"{len(sample_times)=}, {len(dataset)=}"
+                logger.print(
+                    f"Neural member {member_index}/{len(s.neural_members)} "
+                    f"(seed={member[0]}, repeat={member[1]})"
                 )
 
-            for batch_index, batch_indices in enumerate(loader.batch_sampler):
-                batch_indices = torch.as_tensor(
-                    batch_indices,
-                    dtype=torch.long,
+            logger.print("Lead time:", leadtime)
+
+            # Set weight file names
+            weights_file = weights_dir / f"weights{suffix}.ckpt"
+            last_checkpoint = checkpoints_dir / f"last{suffix}.ckpt"
+
+            # Set Zarr file names
+            train_store, val_store, test_store = experiment_stores(
+                s,
+                exp_name,
+                member=member,
+            )
+
+            normalized_stores = [
+                path.with_name(f"{path.stem}_normalized.zarr")
+                for path in (
+                    train_store,
+                    test_store,
+                    *([val_store] if val_dataset is not None else []),
+                )
+            ]
+
+            # Logic flow
+            training_complete_file = exp_dir / f"training_complete{suffix}" # state file name
+
+            should_train = (
+                force_retrain
+                or not training_complete_file.exists()
+            )
+
+            should_test = (
+                force_retrain
+                or force_test
+                or not train_store.exists()
+                or not test_store.exists()
+                or (
+                    val_dataset is not None
+                    and not val_store.exists()
+                )
+                or (
+                    SAVE_NORMALIZED_FIELDS
+                    and any(not path.exists() for path in normalized_stores)
+                )
+            )
+
+            if force_retrain:
+                logger.print(f"[yellow]Force retrain enabled for leadtime {leadtime}.[/yellow]")
+                weights_file.unlink(missing_ok=True)
+                last_checkpoint.unlink(missing_ok=True)
+                training_complete_file.unlink(missing_ok=True)
+
+            # Calculate latitudes for loss, net and metrics
+            lat_dim = train_dataset.target_ds.earthml.guessed_dims.latitude
+            latitudes = torch.as_tensor(
+                train_dataset.target_ds[lat_dim].values,
+                dtype=torch.float32,
+            )
+
+            # ----------------------------------------------------------
+            # Loss
+            # ----------------------------------------------------------
+
+            # Grid-dependent loss configuration
+            grid_spacing = abs(
+                float(
+                    train_dataset.target_ds[lat_dim]
+                    .diff(lat_dim)
+                    .median()
+                    .values
+                )
+            )
+
+            loss_kwargs = dict(s.loss_kwargs)
+
+            losses_with_latitudes = {
+                "GeoMSELoss",
+                "GeoMaskedMSELoss",
+                "GeoMaskedMSEMultiScaleLoss",
+                "SpatialCVaRMSELoss",
+                "SpatialDegradationMSELoss",
+            }
+
+            if s.loss_name in losses_with_latitudes:
+                loss_kwargs["latitudes"] = latitudes
+
+            if "spatial_patch_size_degrees" in loss_kwargs:
+                spatial_patch_size_degrees = float(
+                    loss_kwargs.pop("spatial_patch_size_degrees")
+                )
+                if spatial_patch_size_degrees <= 0:
+                    raise ValueError(
+                        "spatial_patch_size_degrees must be positive"
+                    )
+                loss_kwargs["patch_size"] = max(
+                    1,
+                    round(spatial_patch_size_degrees / grid_spacing),
                 )
 
-                months = dataset.months[batch_indices]
+            if s.loss_name == "GeoMaskedMSEMultiScaleLoss":
+                if "scales_degrees" not in loss_kwargs:
+                    raise ValueError(
+                        "GeoMaskedMSEMultiScaleLoss requires "
+                        "loss_kwargs['scales_degrees']"
+                    )
 
-                times = sample_times[
-                    batch_indices.cpu().numpy()
-                ]
+                scales_degrees = loss_kwargs.pop("scales_degrees")
+                pool_kernel_sizes = []
 
-                years = pd.DatetimeIndex(times).year
+                for scale_degrees in scales_degrees:
+                    kernel_size = max(
+                        3,
+                        round(float(scale_degrees) / grid_spacing),
+                    )
 
-                print(
-                    batch_index,
-                    "month:",
-                    torch.unique(months).tolist(),
-                    "size:",
-                    len(batch_indices),
-                    "unique years:",
-                    len(np.unique(years)),
-                    "years:",
-                    np.unique(years).tolist(),
+                    if kernel_size % 2 == 0:
+                        kernel_size += 1
+
+                    pool_kernel_sizes.append(kernel_size)
+
+                loss_kwargs["pool_kernel_sizes"] = tuple(
+                    pool_kernel_sizes
                 )
 
-                if batch_index >= 20:
-                    break
+            base_loss_params = {
+                "loss": loss_kwargs,
+                "net": {},
+            }
 
-        # ----------------------------------------------------------
-        # Test setup
-        # ----------------------------------------------------------
+            # ----------------------------------------------------------
+            # Torch model init
+            # ----------------------------------------------------------
 
-        # Normalize (use train-fitted normalizers)
-        test_dataset.transform_x = normalize_input
-        test_dataset.transform_y = normalize_target
-        # test_normalize_input  = Normalize().fit(test_dataset, filepath=None, dim='x')
-        # test_normalize_target = Normalize().fit(test_dataset, filepath=None, dim='y')
-        # test_dataset.transform_x = test_normalize_input
-        # test_dataset.transform_y = test_normalize_target
+            # Set input channels
+            n_channels = train_dataset.x.shape[1]
+            n_classes = train_dataset.y.shape[1] # TODO not sure this works if realization_as_channel is True
 
-        # In test always use input stats (for sample normalization only).
-        # The reasoning is that we should not have target stats available during testing
-        test_dataset.sample_target_mean = "input"
-        test_dataset.sample_target_std = "input"
+            # Initialize model args with defaults that will be overwritten by s.extra_net_kwargs
+            longitude_padding = "circular" if region_name=="World" else "replicate"
+            common_net_kwargs = {
+                "learning_rate": s.init_learning_rate,
+                "weight_decay": s.weight_decay,
+                "loss": s.loss_name,
+                "loss_params": base_loss_params,
+                "norm": s.training_norm,
+                "supervised": True,
+                "latitudes": latitudes,
+                "n_channels": n_channels,
+                "n_classes": n_classes,
+                "longitude_padding": longitude_padding,
+                "zero_init_output": True if s.target_mode in (
+                    "residual",
+                    "residual_realization",
+                    "anomaly_residual",
+                    "anomaly_residual_realization",
+                ) else False,
+            }
 
-        test_dataloader = DataLoader(
-            test_dataset,
-            # batch_size=1,
-            # num_workers=0,
-            batch_size=s.batch_size,
-            num_workers=s.torch_workers,
-            shuffle=False,
-            pin_memory=(accelerator == "gpu"),
-            persistent_workers=False,
-        )
+            net_kwargs = {
+                **common_net_kwargs,
+                **s.extra_net_kwargs,
+            }
 
-        val_test_dataloader = None
-        if val_dataset is not None:
-            val_test_dataloader = DataLoader(
-                val_dataset, # use the full validation period, even for subsampled exp
+            # Init model
+            model = build_net(
+                name=s.net_name,
+                **net_kwargs,
+            ).to(device)
+
+            # ----------------------------------------------------------
+            # Datamodule init
+            # ----------------------------------------------------------
+
+            # Create train datamodule including train and validation dataset split logic
+            train_datamodule = SplitDataModule(
+                train_dataset=train_dataset,
+                val_dataset=val_dataset,
+                train_fraction=s.train_fraction,
+                batch_size=s.batch_size,
+                seed=member_seed,
+                num_workers=s.torch_workers,
+                split_strategy=s.split_strategy,
+                shuffle_train=s.shuffle_train_batch,
+                pin_memory=None, # True if CUDA available
+                persistent_workers=None, # True if num_workers > 0
+                drop_last_train=False,
+                group_batches_by_month=False,
+                # group_batches_by_month=(s.normalization == "monthly"),
+                train_subsamples=train_subsamples,
+                val_subsamples=val_subsamples,
+            )
+
+            # Triger setup(stage="fit") in SplitDataModule to get indices (normally L.Trainer calls it internally later)
+            train_datamodule.setup("fit")
+
+            # ----------------------------------------------------------
+            # Normalization
+            # ----------------------------------------------------------
+
+            if s.normalization != "full":
+                raise NotImplementedError(
+                    "Monthly normalization has not yet been migrated."
+                )
+
+            # Normalize
+            normalize_input = Normalize(
+                mean=s.normalization_input_mean,
+                std=s.normalization_input_std,
+            ).fit(
+                train_datamodule.train_dataset,
+                dim="x",
+                filepath=weights_dir / f"normalize_input{suffix}.joblib",
+            )
+
+            normalize_target = Normalize(
+                mean=s.normalization_target_mean,
+                std=s.normalization_target_std,
+            ).fit(
+                train_datamodule.train_dataset,
+                dim="y",
+                filepath=weights_dir / f"normalize_target{suffix}.joblib",
+            )
+
+            # Source of dynamic target normalization statistics
+            train_dataset.sample_target_mean = s.sample_target_mean
+            train_dataset.sample_target_std = s.sample_target_std
+
+            if val_dataset is not None:
+                val_dataset.sample_target_mean = s.sample_target_mean
+                val_dataset.sample_target_std = s.sample_target_std
+
+            # Attach transformations
+            train_datamodule.train_dataset.transform_x = normalize_input
+            train_datamodule.train_dataset.transform_y = normalize_target
+
+            if train_datamodule.val_dataset is not None:
+                train_datamodule.val_dataset.transform_x = normalize_input
+                train_datamodule.val_dataset.transform_y = normalize_target
+
+            # ----------------------------------------------------------
+            # Debug info
+            # ----------------------------------------------------------
+
+            # DEBUG dataset sample
+            # dataset = train_datamodule.train_dataset
+
+            # # Raw sample (before normalization)
+            # x_raw = dataset.x[0].clone()
+            # y_raw = dataset.y[0].clone()
+
+            # # Transformed sample (after normalization)
+            # x, y, mask, month = dataset[0]
+
+            # print(f"\nSample 0 | month={month} | valid={mask.float().mean():.2%}")
+            # print(f"Input: {tuple(x.shape)} | Target: {tuple(y.shape)}")
+
+            # for label, raw, transformed, channels in (
+            #     ("INPUT", x_raw, x, dataset.tensor_input_channels),
+            #     ("TARGET", y_raw, y, dataset.target_channels),
+            # ):
+            #     print(f"\n{label}")
+            #     for i, channel in enumerate(channels):
+            #         a = raw[i]
+            #         b = transformed[i]
+            #         print(
+            #             f"{i:2d} {channel.name:35s} "
+            #             f"normalize={str(channel.normalize):5s} "
+            #             f"raw={a.mean():8.3f} ± {a.std():7.3f} "
+            #             f"norm={b.mean():8.3f} ± {b.std():7.3f} "
+            #             f"Δ={(b - a).abs().mean():8.3f}"
+            #         )
+
+            # Get indices for print info
+            train_idx = train_datamodule.train_indices
+            val_idx = train_datamodule.val_indices
+
+            if debug_month_sampler:
+                loader = train_datamodule.train_dataloader()
+                dataset = train_datamodule.train_dataset
+
+                time_dim = dataset.input_ds.earthml.guessed_dims.time
+                times_base = dataset.input_ds[time_dim].values
+
+                realization_dim = dataset.input_ds.earthml.guessed_dims.realization
+
+                if (
+                    realization_dim is not None
+                    and realization_dim in dataset.input_ds.dims
+                    and dataset.channel_representation in {"variable", "init_period"}
+                ):
+                    n_realizations = dataset.input_ds.sizes[realization_dim]
+                    sample_times = np.repeat(times_base, n_realizations)
+                else:
+                    sample_times = times_base
+
+                if len(sample_times) != len(dataset):
+                    raise RuntimeError(
+                        f"Cannot align sample times: "
+                        f"{len(sample_times)=}, {len(dataset)=}"
+                    )
+
+                for batch_index, batch_indices in enumerate(loader.batch_sampler):
+                    batch_indices = torch.as_tensor(
+                        batch_indices,
+                        dtype=torch.long,
+                    )
+
+                    months = dataset.months[batch_indices]
+
+                    times = sample_times[
+                        batch_indices.cpu().numpy()
+                    ]
+
+                    years = pd.DatetimeIndex(times).year
+
+                    print(
+                        batch_index,
+                        "month:",
+                        torch.unique(months).tolist(),
+                        "size:",
+                        len(batch_indices),
+                        "unique years:",
+                        len(np.unique(years)),
+                        "years:",
+                        np.unique(years).tolist(),
+                    )
+
+                    if batch_index >= 20:
+                        break
+
+            # ----------------------------------------------------------
+            # Test setup
+            # ----------------------------------------------------------
+
+            # Normalize (use train-fitted normalizers)
+            test_dataset.transform_x = normalize_input
+            test_dataset.transform_y = normalize_target
+            # test_normalize_input  = Normalize().fit(test_dataset, filepath=None, dim='x')
+            # test_normalize_target = Normalize().fit(test_dataset, filepath=None, dim='y')
+            # test_dataset.transform_x = test_normalize_input
+            # test_dataset.transform_y = test_normalize_target
+
+            # In test always use input stats (for sample normalization only).
+            # The reasoning is that we should not have target stats available during testing
+            test_dataset.sample_target_mean = "input"
+            test_dataset.sample_target_std = "input"
+
+            test_dataloader = DataLoader(
+                test_dataset,
                 # batch_size=1,
                 # num_workers=0,
                 batch_size=s.batch_size,
@@ -1981,189 +2015,185 @@ def _core_train(
                 persistent_workers=False,
             )
 
-        train_test_dataloader = DataLoader(
-            train_dataset, # use the full training period, even for subsampled exp
-            # batch_size=1,
-            # num_workers=0,
-            batch_size=s.batch_size,
-            num_workers=s.torch_workers,
-            shuffle=False,
-            pin_memory=(accelerator == "gpu"),
-            persistent_workers=False,
-        )
-
-        # ----------------------------------------------------------
-        # Print recap
-        # ----------------------------------------------------------
-
-        print_training_recap(
-            s=s,
-            datamodule=train_datamodule,
-            test_dataset=test_dataset,
-            net_kwargs=net_kwargs,
-            exp_ratio=exp_ratio,
-            region_name=region_name,
-            accelerator=accelerator,
-            device=device,
-            leadtime=leadtime,
-            normalization_name=type(normalize_input).__name__,
-            normalize_input=normalize_input,
-            dry_run=dry_run,
-            force_retrain=force_retrain,
-            force_test=force_test,
-            interpolate_analysis=interpolate_analysis,
-            exp_name=exp_name,
-            weights_dir=weights_dir,
-            checkpoints_dir=checkpoints_dir,
-            source_initialization_times=source_initialization_times,
-            member=member,
-        )
-
-        # ----------------------------------------------------------
-        # Train
-        # ----------------------------------------------------------
-
-        train_trainer = L.Trainer(
-            max_epochs=s.max_epochs,
-            accelerator=accelerator,
-            devices=1,
-            precision=s.trainer_precision,
-            # gradient_clip_val=1.0,  # Recommended starting value (e.g., 0.5, 1.0, 5.0)
-            # gradient_clip_algorithm="norm",  # "norm" for clipping by norm, "value" for clipping by value
-            log_every_n_steps=1,
-            logger=tb_logger,
-            accumulate_grad_batches=s.accumulate_grad_batches,
-            # callbacks=[],
-            # enable_checkpointing=False,
-            callbacks=init_callbacks(
-                weights_folder_path=weights_dir,
-                ckpt_folder_path=checkpoints_dir,
-                patience=s.early_stopping_patience,
-                suffix=suffix,
-            ),
-            deterministic=DETERMINISTIC,
-            benchmark=False,
-            # num_sanity_val_steps=0,
-        )
-
-        resume_checkpoint: str | None = None
-
-        if should_train and not force_retrain and last_checkpoint.exists():
-            resume_checkpoint = str(last_checkpoint)
-
-        if should_train:
-            if resume_checkpoint is not None:
-                logger.print(
-                    f"[yellow]Resuming training from {resume_checkpoint}[/yellow]"
+            val_test_dataloader = None
+            if val_dataset is not None:
+                val_test_dataloader = DataLoader(
+                    val_dataset, # use the full validation period, even for subsampled exp
+                    # batch_size=1,
+                    # num_workers=0,
+                    batch_size=s.batch_size,
+                    num_workers=s.torch_workers,
+                    shuffle=False,
+                    pin_memory=(accelerator == "gpu"),
+                    persistent_workers=False,
                 )
 
-            train_trainer.fit(
-                model,
-                datamodule=train_datamodule,
-                ckpt_path=resume_checkpoint,
+            train_test_dataloader = DataLoader(
+                train_dataset, # use the full training period, even for subsampled exp
+                # batch_size=1,
+                # num_workers=0,
+                batch_size=s.batch_size,
+                num_workers=s.torch_workers,
+                shuffle=False,
+                pin_memory=(accelerator == "gpu"),
+                persistent_workers=False,
             )
 
-            # Only written when fit() returns successfully. This distinguishes
-            # a completed fit from a partial run that already produced best weights
-            training_complete_file.touch()
-        else:
-            logger.print(
-                f"[green]Skipping training for leadtime {leadtime}: "
-                f"training is already complete.[/green]"
-            )
+            # ----------------------------------------------------------
+            # Print recap
+            # ----------------------------------------------------------
 
-        test_weights: TestWeights = "best" # TODO move to settings
-
-        checkpoint_path = resolve_test_checkpoint(
-            test_weights=test_weights,
-            weights_file=weights_file,
-            last_checkpoint=last_checkpoint,
-        )
-
-        # Training is finished, clean up
-        train_trainer.strategy.teardown()
-
-        train_trainer = None
-        train_datamodule = None
-        model = None
-
-        gc.collect()
-
-        if accelerator == "mps":
-            torch.mps.empty_cache()
-        elif accelerator == "gpu":
-            torch.cuda.empty_cache()
-
-        # ----------------------------------------------------------
-        # Test
-        # ----------------------------------------------------------
-
-        model = build_net(
-            name=s.net_name,
-            **net_kwargs,
-        )
-
-        model = type(model).load_from_checkpoint(
-            checkpoint_path,
-            strict=False,
-            **net_kwargs,
-        ).to(device)
-
-        logger.print(
-            f"Testing with {test_weights} weights"
-            + (
-                f": {checkpoint_path}"
-                if checkpoint_path is not None
-                else ""
-            )
-        )
-        test_trainer = L.Trainer(
-            accelerator=accelerator,
-            devices=1,
-            precision=s.trainer_precision,
-            # gradient_clip_val=1.0,  # Recommended starting value (e.g., 0.5, 1.0, 5.0)
-            # gradient_clip_algorithm="norm",  # "norm" for clipping by norm, "value" for clipping by value
-            deterministic=DETERMINISTIC,
-            benchmark=False,
-        )
-
-        # Use input normalization statistics in testing
-        if normalize_target.uses_sample_stats:
-            train_dataset.sample_target_mean = "input"
-            train_dataset.sample_target_std = "input"
-
-            if val_dataset is not None:
-                val_dataset.sample_target_mean = "input"
-                val_dataset.sample_target_std = "input"
-
-        # Predict
-        if should_test:
-            _test(
-                test_trainer=test_trainer,
+            print_training_recap(
                 s=s,
-                model=model,
-                dataset=test_dataset,
+                datamodule=train_datamodule,
+                test_dataset=test_dataset,
+                net_kwargs=net_kwargs,
+                exp_ratio=exp_ratio,
+                region_name=region_name,
+                accelerator=accelerator,
+                device=device,
+                leadtime=leadtime,
+                normalization_name=type(normalize_input).__name__,
                 normalize_input=normalize_input,
-                normalize_target=normalize_target,
-                dataloader=test_dataloader,
-                preds_store=test_store,
-                latitudes=latitudes,
-                an_clim=y_clim,
-                fc_clim=x_clim,
-                log_monthly=log_monthly,
-                save_normalized=SAVE_NORMALIZED_FIELDS,
+                dry_run=dry_run,
+                force_retrain=force_retrain,
+                force_test=force_test,
+                interpolate_analysis=interpolate_analysis,
+                exp_name=exp_name,
+                weights_dir=weights_dir,
+                checkpoints_dir=checkpoints_dir,
+                source_initialization_times=source_initialization_times,
+                member=member,
             )
 
-            if val_test_dataloader is not None and val_dataset is not None:
+            # ----------------------------------------------------------
+            # Train
+            # ----------------------------------------------------------
+
+            train_trainer = L.Trainer(
+                max_epochs=s.max_epochs,
+                accelerator=accelerator,
+                devices=1,
+                precision=s.trainer_precision,
+                # gradient_clip_val=1.0,  # Recommended starting value (e.g., 0.5, 1.0, 5.0)
+                # gradient_clip_algorithm="norm",  # "norm" for clipping by norm, "value" for clipping by value
+                log_every_n_steps=1,
+                logger=tb_logger,
+                accumulate_grad_batches=s.accumulate_grad_batches,
+                # callbacks=[],
+                # enable_checkpointing=False,
+                callbacks=init_callbacks(
+                    weights_folder_path=weights_dir,
+                    ckpt_folder_path=checkpoints_dir,
+                    patience=s.early_stopping_patience,
+                    suffix=suffix,
+                ),
+                deterministic=DETERMINISTIC,
+                benchmark=False,
+                # num_sanity_val_steps=0,
+            )
+
+            resume_checkpoint: str | None = None
+
+            if should_train and not force_retrain and last_checkpoint.exists():
+                resume_checkpoint = str(last_checkpoint)
+
+            if should_train:
+                if resume_checkpoint is not None:
+                    logger.print(
+                        f"[yellow]Resuming training from {resume_checkpoint}[/yellow]"
+                    )
+
+                train_trainer.fit(
+                    model,
+                    datamodule=train_datamodule,
+                    ckpt_path=resume_checkpoint,
+                )
+
+                # Only written when fit() returns successfully. This distinguishes
+                # a completed fit from a partial run that already produced best weights
+                training_complete_file.touch()
+            else:
+                logger.print(
+                    f"[green]Skipping training for leadtime {leadtime}: "
+                    f"training is already complete.[/green]"
+                )
+
+            test_weights: TestWeights = "best" # TODO move to settings
+
+            checkpoint_path = resolve_test_checkpoint(
+                test_weights=test_weights,
+                weights_file=weights_file,
+                last_checkpoint=last_checkpoint,
+            )
+
+            # Training is finished, clean up
+            train_trainer.strategy.teardown()
+
+            train_trainer = None
+            train_datamodule = None
+            model = None
+
+            gc.collect()
+
+            if accelerator == "mps":
+                torch.mps.empty_cache()
+            elif accelerator == "gpu":
+                torch.cuda.empty_cache()
+
+            # ----------------------------------------------------------
+            # Test
+            # ----------------------------------------------------------
+
+            model = build_net(
+                name=s.net_name,
+                **net_kwargs,
+            )
+
+            model = type(model).load_from_checkpoint(
+                checkpoint_path,
+                strict=False,
+                **net_kwargs,
+            ).to(device)
+
+            logger.print(
+                f"Testing with {test_weights} weights"
+                + (
+                    f": {checkpoint_path}"
+                    if checkpoint_path is not None
+                    else ""
+                )
+            )
+            test_trainer = L.Trainer(
+                accelerator=accelerator,
+                devices=1,
+                precision=s.trainer_precision,
+                # gradient_clip_val=1.0,  # Recommended starting value (e.g., 0.5, 1.0, 5.0)
+                # gradient_clip_algorithm="norm",  # "norm" for clipping by norm, "value" for clipping by value
+                deterministic=DETERMINISTIC,
+                benchmark=False,
+            )
+
+            # Use input normalization statistics in testing
+            if normalize_target.uses_sample_stats:
+                train_dataset.sample_target_mean = "input"
+                train_dataset.sample_target_std = "input"
+
+                if val_dataset is not None:
+                    val_dataset.sample_target_mean = "input"
+                    val_dataset.sample_target_std = "input"
+
+            # Predict
+            if should_test:
                 _test(
                     test_trainer=test_trainer,
                     s=s,
                     model=model,
-                    dataset=val_dataset,
+                    dataset=test_dataset,
                     normalize_input=normalize_input,
                     normalize_target=normalize_target,
-                    dataloader=val_test_dataloader,
-                    preds_store=val_store,
+                    dataloader=test_dataloader,
+                    preds_store=test_store,
                     latitudes=latitudes,
                     an_clim=y_clim,
                     fc_clim=x_clim,
@@ -2171,106 +2201,113 @@ def _core_train(
                     save_normalized=SAVE_NORMALIZED_FIELDS,
                 )
 
-            _test(
-                test_trainer=test_trainer,
-                s=s,
-                model=model,
-                dataset=train_dataset,
-                normalize_input=normalize_input,
-                normalize_target=normalize_target,
-                dataloader=train_test_dataloader,
-                preds_store=train_store,
-                latitudes=latitudes,
-                an_clim=y_clim,
-                fc_clim=x_clim,
-                log_monthly=log_monthly,
-                save_normalized=SAVE_NORMALIZED_FIELDS,
-            )
-        else:
-            logger.print(
-                f"[green]Skipping testing for leadtime {leadtime}: "
-                f"saved preds already exist.[/green]"
-            )
+                if val_test_dataloader is not None and val_dataset is not None:
+                    _test(
+                        test_trainer=test_trainer,
+                        s=s,
+                        model=model,
+                        dataset=val_dataset,
+                        normalize_input=normalize_input,
+                        normalize_target=normalize_target,
+                        dataloader=val_test_dataloader,
+                        preds_store=val_store,
+                        latitudes=latitudes,
+                        an_clim=y_clim,
+                        fc_clim=x_clim,
+                        log_monthly=log_monthly,
+                        save_normalized=SAVE_NORMALIZED_FIELDS,
+                    )
 
-        if close_datasets:
-            for ds in (
-                train_dataset.input_ds,
-                train_dataset.target_ds,
-                val_dataset.input_ds if val_dataset is not None else None,
-                val_dataset.target_ds if val_dataset is not None else None,
-                test_dataset.input_ds,
-                test_dataset.target_ds,
+                _test(
+                    test_trainer=test_trainer,
+                    s=s,
+                    model=model,
+                    dataset=train_dataset,
+                    normalize_input=normalize_input,
+                    normalize_target=normalize_target,
+                    dataloader=train_test_dataloader,
+                    preds_store=train_store,
+                    latitudes=latitudes,
+                    an_clim=y_clim,
+                    fc_clim=x_clim,
+                    log_monthly=log_monthly,
+                    save_normalized=SAVE_NORMALIZED_FIELDS,
+                )
+            else:
+                logger.print(
+                    f"[green]Skipping testing for leadtime {leadtime}: "
+                    f"saved preds already exist.[/green]"
+                )
+
+            if close_datasets:
+                for ds in (
+                    train_dataset.input_ds,
+                    train_dataset.target_ds,
+                    val_dataset.input_ds if val_dataset is not None else None,
+                    val_dataset.target_ds if val_dataset is not None else None,
+                    test_dataset.input_ds,
+                    test_dataset.target_ds,
+                ):
+                    if ds is not None:
+                        try:
+                            ds.close()
+                        except Exception:
+                            pass
+
+            del train_test_dataloader, val_test_dataloader, test_dataloader
+            del train_dataset, val_dataset, test_dataset
+            del normalize_input, normalize_target
+            del latitudes, loss_kwargs, base_loss_params, net_kwargs
+
+            gc.collect()
+
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+
+            if (
+                getattr(torch.backends, "mps", None)
+                and torch.backends.mps.is_available()
             ):
-                if ds is not None:
-                    try:
-                        ds.close()
-                    except Exception:
-                        pass
+                torch.mps.empty_cache()
 
-        del train_test_dataloader, val_test_dataloader, test_dataloader
-        del train_dataset, val_dataset, test_dataset
-        del normalize_input, normalize_target
-        del latitudes, loss_kwargs, base_loss_params, net_kwargs
-
-        gc.collect()
-
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
-
-        if (
-            getattr(torch.backends, "mps", None)
-            and torch.backends.mps.is_available()
-        ):
-            torch.mps.empty_cache()
-
-        logger.print(
-            "Experiment completed successfully"
-            + (
-                f" (seed={member[0]}, repeat={member[1]})"
-                if member is not None
-                else ""
+            logger.print(
+                "Experiment completed successfully"
+                + (
+                    f" (seed={member[0]}, repeat={member[1]})"
+                    if member is not None
+                    else ""
+                )
             )
-        )
 
-        success = True
-        return train_store, val_store, test_store
+            success = True
+            return train_store, val_store, test_store
 
-    except Exception:
-        logger.exception(
-            "Experiment failed: %s%s",
-            exp_name,
-            f" {member}" if member is not None else "",
-        )
-        raise
+        finally:
+            for trainer in (train_trainer, test_trainer):
+                if trainer is not None:
+                    try:
+                        trainer.strategy.teardown()
+                    except Exception:
+                        logger.exception("Trainer teardown failed")
 
-    finally:
-        for trainer in (train_trainer, test_trainer):
-            if trainer is not None:
-                try:
-                    trainer.strategy.teardown()
-                except Exception:
-                    logger.exception("Trainer teardown failed")
+            train_trainer = None
+            test_trainer = None
+            train_datamodule = None
+            model = None
 
-        train_trainer = None
-        test_trainer = None
-        train_datamodule = None
-        model = None
+            try:
+                tb_logger.finalize("success" if success else "failed")
+            except Exception:
+                logger.exception("TensorBoard finalization failed")
 
-        try:
-            tb_logger.finalize("success" if success else "failed")
-        except Exception:
-            logger.exception("TensorBoard finalization failed")
+            gc.collect()
 
-        remove_file_handler(logger, file_handler)
+            if accelerator == "gpu" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
-        gc.collect()
-
-        if accelerator == "gpu" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-        elif accelerator == "mps" and torch.backends.mps.is_available():
-            torch.mps.empty_cache()
+            elif accelerator == "mps" and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
 
 # ==========================================================
 # Utils
