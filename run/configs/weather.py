@@ -7,19 +7,8 @@ from earthml import Settings, LeadtimeUnit, ClimPeriod, ExperimentConfig
 # Weather
 # EXPERIMENT_NAME = "weather_atmo"
 # EXPERIMENT_NAME = "weather_atmo_architecture"
-# EXPERIMENT_NAME = "weather_atmo_debug"
-EXPERIMENT_NAME = "weather_atmo_debug_separated"
-# EXPERIMENT_NAME = "weather_atmo_debug_cudnn"
-# EXPERIMENT_NAME = "weather_atmo_seed"
-# EXPERIMENT_NAME = "weather_atmo_residual_normalization"
-# EXPERIMENT_NAME = "weather_atmo_variables"
-# EXPERIMENT_NAME = "weather_atmo_normalization_ablation"
-# EXPERIMENT_NAME = "weather_atmo_one_year_test"
-# EXPERIMENT_NAME = "weather_atmo_encoding_short"
 # EXPERIMENT_NAME = "weather_atmo_encoding"
-# EXPERIMENT_NAME = "weather_atmo_ablation"
 # EXPERIMENT_NAME = "weather_atmo_target"
-# EXPERIMENT_NAME = "weather_atmo_short_zero_vs_replicate_padding"
 
 EXPERIMENTS_ROOT = Path(f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXPERIMENT_NAME}")
 

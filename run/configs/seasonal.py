@@ -6,9 +6,6 @@ from earthml import Settings, LeadtimeUnit, ClimPeriod, ExperimentConfig
 
 # Seasonal
 EXPERIMENT_NAME = "experiments"
-# EXPERIMENT_NAME = "experiments_target"
-# EXPERIMENT_NAME = "experiments_short"
-# EXPERIMENT_NAME = "experiment_new"
 
 EXPERIMENTS_ROOT = Path(f"/Users/jacopodallaglio/ML/training/seasonal/{EXPERIMENT_NAME}")
 

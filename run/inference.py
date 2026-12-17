@@ -107,12 +107,13 @@ CONSOLIDATE_AFTER_INFERENCE = True
 # -------------------
 
 # Seasonal
-EXP_NAME = "experiments"
+# EXP_NAME = "experiments"
 
 # Weather
 # EXP_NAME = "weather_atmo"
 # EXP_NAME = "weather_atmo_target"
 # EXP_NAME = "weather_atmo_architecture"
+EXP_NAME = "weather_atmo_debug_separated"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"

@@ -23,7 +23,7 @@ from configs.weather import CONFIG
 
 # Empty: sequential. Otherwise partition tasks by these dimensions
 PARALLEL_BY: tuple[ParallelDimension, ...] = (
-    "leadtime",
+    # "leadtime",
     # "configuration",
 )
 
