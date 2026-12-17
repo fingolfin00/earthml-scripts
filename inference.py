@@ -1,6 +1,7 @@
 from typing import Literal
 
 from pathlib import Path
+from contextlib import nullcontext
 from dataclasses import asdict
 
 import os
@@ -48,6 +49,9 @@ from earthml.experiments import (
     combine_predictions,
     consolidate_setting,
     ExperimentArtifacts,
+    ParallelDimension,
+    experiment_task_groups,
+    select_task_group,
 )
 
 from earthml.base.settings import CONFIG_COMPARE_IGNORE
@@ -1258,29 +1262,69 @@ def main() -> None:
     logger = configure_logging()
 
     use_config = INFERENCE_MODE == "standard" and USE_CONFIG
-
     root = CONFIG.root if use_config else EXPERIMENTS_ROOT
     log_dir = root / "logs"
 
-    with logging_scope(
-        logger,
-        log_dir,
-        name="inference_application",
-        cumulative=False,
-        capture_streams=True,
-        external_loggers=LOG_EXTERNAL_LOGGERS,
-    ):
-        logger.info("Execution: %s", get_execution_id())
-        job_log = link_job_log(log_dir)
+    raw_index = os.environ.get("MLBC_TASK_GROUP")
+    list_groups = os.environ.get("MLBC_LIST_TASK_GROUPS") == "1"
+    grouped = bool(PARALLEL_BY) or raw_index is not None or list_groups
+    if grouped and (INFERENCE_MODE != "standard" or CONSOLIDATE_ONLY):
+        raise ValueError("Task grouping is only supported for standard inference, not consolidation-only or custom inference")
+    if grouped and not list_groups and CONSOLIDATE_AFTER_INFERENCE:
+        raise ValueError("Grouped inference requires CONSOLIDATE_AFTER_INFERENCE=False")
 
-        if job_log is not None:
-            logger.info("Job log: %s", job_log)
+    scope = (
+        nullcontext()
+        if list_groups
+        else logging_scope(
+            logger,
+            log_dir,
+            name="inference_application",
+            cumulative=False,
+            capture_streams=True,
+            external_loggers=LOG_EXTERNAL_LOGGERS,
+        )
+    )
+    with scope:
+        if not list_groups:
+            logger.info("Execution: %s", get_execution_id())
+            job_log = link_job_log(log_dir)
+            if job_log is not None:
+                logger.info("Job log: %s", job_log)
 
         if use_config:
-            settings = []
-            for expected in CONFIG.iter_settings():
+            candidates = list(CONFIG.iter_settings())
+        else:
+            candidates = list(get_experiment_configs(
+                root, var_fc=set(VARIABLES), region_name=set(REGIONS), **FILTERS,
+            ))
+        if not candidates:
+            raise RuntimeError("No matching experiments found")
+
+        if grouped:
+            if not use_config:
+                candidates.sort(key=lambda s: str(s.exp_dir.resolve()))
+            groups = experiment_task_groups(candidates, PARALLEL_BY)
+            if list_groups:
+                logger.info("Parallel dimensions: %s", PARALLEL_BY)
+                for group in groups:
+                    logger.info("Group %d: %s (%d tasks)", group.index, group.key, len(group.tasks))
+                    for task in group.tasks:
+                        logger.info("  %s / %s / member=%s", task.settings.output_name, task.spec.name, task.member)
+                logger.info("Total groups: %d", len(groups))
+                return
+            group = select_task_group(groups, int(raw_index) if raw_index is not None else None)
+            selected = list(group.iter_configurations())
+            logger.info("Selected group %d/%d: %s (%d tasks)", group.index, len(groups), group.key, len(group.tasks))
+        else:
+            selected = [(s, None) for s in candidates]
+
+        settings = []
+        for expected, task_keys in selected:
+            if use_config:
                 if not expected.config_path.is_file():
                     raise FileNotFoundError(f"Training config missing: {expected.config_path}")
+
                 saved = Settings.from_json(expected.config_path)
 
                 differences = expected.config_differences(saved, ignore=CONFIG_COMPARE_IGNORE)
@@ -1289,22 +1333,14 @@ def main() -> None:
                         f"Saved configuration differs from CONFIG: "
                         f"{expected.config_path}: {differences}"
                     )
-
-                settings.append(saved)
-        else:
-            settings = get_experiment_configs(
-                root,
-                var_fc=set(VARIABLES),
-                region_name=set(REGIONS), **FILTERS,
-            )
+                settings.append((saved, task_keys))
+            else:
+                settings.append((expected, task_keys))
 
         logger.print(f"Found {len(settings)} matching experiment(s).")
 
-        if not settings:
-            raise RuntimeError("No matching experiments found")
-
         if INFERENCE_MODE == "standard":
-            for s in settings:
+            for s, task_keys in settings:
                 if CONSOLIDATE_ONLY:
                     consolidate_setting(s, options=STANDARD_INFERENCE)
                 else:
@@ -1312,9 +1348,10 @@ def main() -> None:
                         s,
                         options=STANDARD_INFERENCE,
                         consolidate=CONSOLIDATE_AFTER_INFERENCE,
+                        task_keys=task_keys,
                     )
         elif INFERENCE_MODE == "custom":
-            for s in settings:
+            for s, _ in settings:
                 with logging_scope(
                     logger,
                     s.exp_dir / "logs",
