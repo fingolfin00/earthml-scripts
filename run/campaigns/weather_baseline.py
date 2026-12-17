@@ -6,8 +6,8 @@ from machines.profile import MachineProfile
 
 
 # Weather
-EXPERIMENT_NAME = "weather_atmo"
-# EXPERIMENT_NAME = "weather_atmo_debug"
+# EXPERIMENT_NAME = "weather_atmo"
+EXPERIMENT_NAME = "weather_atmo_debug"
 
 REGIONS = {
     "ConUS": {

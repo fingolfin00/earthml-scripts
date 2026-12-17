@@ -1,13 +1,18 @@
-from typing import Literal
-
-from pathlib import Path
-from contextlib import nullcontext
-from dataclasses import asdict
 
 import os
+import sys
+import gc
+
+from typing import Literal
+from pathlib import Path
+from dataclasses import asdict
+
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
-import gc
+# Shared repository modules
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 import numpy as np
 import pandas as pd
@@ -27,7 +32,6 @@ from earthml import (
     make_train_test_datasets_for_leadtime,
     select_clim_for_time,
     build_net,
-    get_experiment_configs,
 )
 
 from earthml.logging import (
@@ -43,80 +47,28 @@ from earthml.experiments import (
     resolve_accelerator_and_device,
     make_net_kwargs,
     InferenceSettings,
-    infer_standard_setting,
     test_predictions,
     load_normalizers,
     combine_predictions,
-    consolidate_setting,
     ExperimentArtifacts,
-    ParallelDimension,
-    experiment_task_groups,
-    select_task_group,
 )
 
 from earthml.experiments.execution import configure_runtime
 from earthml.experiments.concurrency import configuration_scope
 from earthml.experiments.artifacts import normalized_prediction_store
 
-# Experiment campaigns
-from campaigns.seasonal_baseline import make_config
-# from campaigns.seasonal_ablations import make_config
-# from campaigns.weather_baseline import make_config
-# from campaigns.weather_ablations import make_config
+from machines.selection import MACHINE
+from utils.selection import select_saved_experiments
 
-# Machine configuration
-from machines.macstudio import MACHINE
-# from machines.juno import MACHINE
-from machines.profile import match_saved_settings
 
 logger = get_logger()
 
-# =============================================================================
-# Configuration
-# =============================================================================
+# ==========================================================
+# Experiment selection
+# ==========================================================
 
-# Standard: reproduce the original train/val/test prediction and consolidation
-# Custom: run the existing custom-window and feature-map workflow
-INFERENCE_MODE: Literal["standard", "custom"] = "standard"
-
-# -------------------
-# Standard
-# -------------------
-
-# True: use exactly the configurations selected in CONFIG, then load their saved config.json
-# False: select saved experiments with the filters below
-USE_CONFIG = True
-
-# Standard inference settings
-STANDARD_INFERENCE = InferenceSettings(
-    weights="best",
-    force_inference=False,
-    save_normalized_fields=False,
-    torch_workers=MACHINE.torch_workers,
-    deterministic=False,
-    cudnn_benchmark=False,
-    channels_last=False,
-    log_monthly=False,
-)
-
-# Empty: sequential. Otherwise partition tasks by these dimensions
-PARALLEL_BY: tuple[ParallelDimension, ...] = (
-    # "leadtime",
-    # "configuration",
-)
-
-CONSOLIDATE_ONLY = False
-CONSOLIDATE_AFTER_INFERENCE = True
-
-# -------------------
-# Custom
-# -------------------
-
-# Used for saved-experiment discovery (USE_CONFIG=False) and custom inference.
-SAVED_EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "seasonal"
-EXP_NAME = "experiments"
-# SAVED_EXPERIMENT_TYPE = "weather"
-# EXP_NAME = "weather_atmo_debug_separated"
+EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "weather"
+EXPERIMENT_NAME = "weather_atmo"
 
 VARIABLES = [
     # Atmosphere
@@ -137,28 +89,34 @@ VARIABLES = [
 ]
 
 REGIONS = [
-    # "ConUS",
+    "ConUS",
     # "Europe",
     # "Pacific",
-    "World",
-    # None,
+    # "World",
 ]
 
 FILTERS = dict(
-    net_name="SmaAt_UNet",
-    target_mode="residual",
+    # net_name="SmaAt_UNet",
+    # target_mode="residual",
     # loss_name="GeoMaskedMSELoss",
     # train_subsamples=264,
     # normalization_input_mean="channel",
     # normalization_input_std="channel",
     # normalization_target_mean=0,
     # normalization_target_std="channel",
-    # extra_suffix_folder="depth5_baseC64RR16_KS5_smaaunet",
-    # extra_suffix_folder="baseC64RR8_smaaunet",
+    # extra_suffix_folder="",
 )
 
+# ==========================================================
+# Custom inference configuration
+# ==========================================================
+
 TIME_RANGE: tuple[str, str] | Literal[
-    "train", "val", "test", "train_val", "full"
+    "train",
+    "val",
+    "test",
+    "train_val",
+    "full",
 ] = (
     "test"
     # ("2025-02-01T00:00:00", "2025-03-31T00:00:00")
@@ -166,7 +124,7 @@ TIME_RANGE: tuple[str, str] | Literal[
 
 CUSTOM_INFERENCE = InferenceSettings(
     weights="best",
-    force_inference=True,  # Overwrite existing custom outputs.
+    force_inference=True,
     save_normalized_fields=True,
     torch_workers=MACHINE.torch_workers,
     deterministic=False,
@@ -175,35 +133,35 @@ CUSTOM_INFERENCE = InferenceSettings(
     log_monthly=False,
 )
 
-# Optional per-leadtime checkpoint override
-# Leave empty to use the selected experiment's best/last checkpoint
 CHECKPOINT_OVERRIDES: dict[int | float, Path] = {
     # 12: Path("/path/to/custom.ckpt"),
 }
 
-
-
-# -----------------------------------------------------------------------------
-# Save feature maps config
-# -----------------------------------------------------------------------------
+# ==========================================================
+# Feature maps
+# ==========================================================
 
 FEATURE_MAP_TIMES: list[str] | None = [
-    # "2025-03-08T00:00:00", # B1 t2m 72h
-    # "2025-02-22T00:00:00", # B2 t2m 72h
+    # "2025-03-08T00:00:00",
+    # "2025-02-22T00:00:00",
 ]
 
 SAVE_FEATURE_MAPS = True
-SAVE_KERNEL_WEIGHTS = True  # One snapshot per loaded checkpoint
+SAVE_KERNEL_WEIGHTS = True
 
-# Automatic selection of initialization times, per experiment and lead time
-# Manual FEATURE_MAP_TIMES are included regardless of these settings
 FEATURE_MAP_BEST_N = 20
 FEATURE_MAP_WORST_N = 20
 
-# bias ranks by reduction in absolute spatial bias; scc ranks by increasing atitude-weighted spatial correlation
-# All metrics use PHYSICAL units
-FEATURE_MAP_RANK_METRIC: Literal["rmse", "mae", "mse", "bias", "scc"] = "rmse"
-
+# Bias ranks by reduction in absolute spatial bias.
+# SCC ranks by increasing spatial correlation.
+# All metrics use physical units.
+FEATURE_MAP_RANK_METRIC: Literal[
+    "rmse",
+    "mae",
+    "mse",
+    "bias",
+    "scc",
+] = "rmse"
 
 # =============================================================================
 # Feature map collector class
@@ -1267,111 +1225,72 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
             combined_normalized_output,
         )
 
+# =============================================================================
+# Main
+# =============================================================================
 
 def main() -> None:
     logger = configure_logging()
 
-    use_config = INFERENCE_MODE == "standard" and USE_CONFIG
-    if use_config:
-        config = make_config(MACHINE)
-        root = config.root
-    else:
-        paths = MACHINE.experiment_paths(SAVED_EXPERIMENT_TYPE, EXP_NAME)
-        root = paths.exp_root_dir
+    if (
+        os.environ.get("MLBC_TASK_GROUP") is not None
+        or os.environ.get("MLBC_LIST_TASK_GROUPS") == "1"
+        or os.environ.get("MLBC_STAGE") is not None
+    ):
+        raise ValueError(
+            "Custom inference does not support campaign task grouping "
+            "or workflow stage overrides"
+        )
+
+    root, settings = select_saved_experiments(
+        MACHINE,
+        EXPERIMENT_TYPE,
+        EXPERIMENT_NAME,
+        variables=VARIABLES,
+        regions=REGIONS,
+        filters=FILTERS,
+    )
+
     log_dir = root / "logs"
 
-    raw_index = os.environ.get("MLBC_TASK_GROUP")
-    list_groups = os.environ.get("MLBC_LIST_TASK_GROUPS") == "1"
-    grouped = bool(PARALLEL_BY) or raw_index is not None or list_groups
-    if grouped and (INFERENCE_MODE != "standard" or CONSOLIDATE_ONLY):
-        raise ValueError("Task grouping is only supported for standard inference, not consolidation-only or custom inference")
-    if grouped and not list_groups and CONSOLIDATE_AFTER_INFERENCE:
-        raise ValueError("Grouped inference requires CONSOLIDATE_AFTER_INFERENCE=False")
+    with logging_scope(
+        logger,
+        log_dir,
+        name="inference_application",
+        cumulative=False,
+        capture_streams=True,
+        external_loggers=LOG_EXTERNAL_LOGGERS,
+    ):
+        logger.info("Machine profile: %s", MACHINE.name)
+        logger.info("Execution: %s", get_execution_id())
+        logger.info("Campaign: %s", root.name)
+        logger.info("Time range: %s", TIME_RANGE)
 
-    scope = (
-        nullcontext()
-        if list_groups
-        else logging_scope(
-            logger,
-            log_dir,
-            name="inference_application",
-            cumulative=False,
-            capture_streams=True,
-            external_loggers=LOG_EXTERNAL_LOGGERS,
+        job_log = link_job_log(log_dir)
+        if job_log is not None:
+            logger.info("Job log: %s", job_log)
+
+        logger.print(
+            f"Found {len(settings)} matching experiment(s)."
         )
-    )
-    with scope:
-        if not list_groups:
-            logger.info("Machine profile: %s", MACHINE.name)
-            logger.info("Execution: %s", get_execution_id())
-            job_log = link_job_log(log_dir)
-            if job_log is not None:
-                logger.info("Job log: %s", job_log)
 
-        if use_config:
-            candidates = list(config.iter_settings())
-        else:
-            candidates = [
-                paths.relocate_saved_settings(s)
-                for s in get_experiment_configs(
-                    root, var_fc=set(VARIABLES), region_name=set(REGIONS), **FILTERS,
-                )
-            ]
-        if not candidates:
-            raise RuntimeError("No matching experiments found")
-
-        if grouped:
-            if not use_config:
-                candidates.sort(key=lambda s: str(s.exp_dir.resolve()))
-            groups = experiment_task_groups(candidates, PARALLEL_BY)
-            if list_groups:
-                logger.info("Parallel dimensions: %s", PARALLEL_BY)
-                for group in groups:
-                    logger.info("Group %d: %s (%d tasks)", group.index, group.key, len(group.tasks))
-                    for task in group.tasks:
-                        logger.info("  %s / %s / member=%s", task.settings.output_name, task.spec.name, task.member)
-                logger.info("Total groups: %d", len(groups))
-                return
-            group = select_task_group(groups, int(raw_index) if raw_index is not None else None)
-            selected = list(group.iter_configurations())
-            logger.info("Selected group %d/%d: %s (%d tasks)", group.index, len(groups), group.key, len(group.tasks))
-        else:
-            selected = [(s, None) for s in candidates]
-
-        settings = []
-        for expected, task_keys in selected:
-            if use_config:
-                settings.append((match_saved_settings(expected), task_keys))
-            else:
-                settings.append((expected, task_keys))
-
-        logger.print(f"Found {len(settings)} matching experiment(s).")
-
-        if INFERENCE_MODE == "standard":
-            for s, task_keys in settings:
-                if CONSOLIDATE_ONLY:
-                    consolidate_setting(s, options=STANDARD_INFERENCE)
-                else:
-                    infer_standard_setting(
-                        s,
-                        options=STANDARD_INFERENCE,
-                        consolidate=CONSOLIDATE_AFTER_INFERENCE,
-                        task_keys=task_keys,
-                    )
-        elif INFERENCE_MODE == "custom":
-            for s, _ in settings:
-                with logging_scope(
-                    logger,
-                    s.exp_dir / "logs",
-                    name="custom_inference",
-                    cumulative=False,
-                    capture_streams=True,
-                    external_loggers=LOG_EXTERNAL_LOGGERS,
+        for s in settings:
+            with logging_scope(
+                logger,
+                s.exp_dir / "logs",
+                name="custom_inference",
+                cumulative=False,
+                capture_streams=True,
+                external_loggers=LOG_EXTERNAL_LOGGERS,
+            ):
+                with configuration_scope(
+                    s,
+                    exclusive=True,
                 ):
-                    with configuration_scope(s, exclusive=True):
-                        infer_setting(s, options=CUSTOM_INFERENCE)
-        else:
-            raise ValueError(f"Unsupported INFERENCE_MODE={INFERENCE_MODE!r}")
+                    infer_setting(
+                        s,
+                        options=CUSTOM_INFERENCE,
+                    )
 
 
 if __name__ == "__main__":

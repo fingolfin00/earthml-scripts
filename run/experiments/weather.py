@@ -66,11 +66,11 @@ def make_settings(
         test_start="2024-10-14",
         test_end="2025-09-30",
         # test_end="2025-05-12", # same season of short exp train period
-        train_subsamples=None,
-        val_subsamples=None,
-        # train_subsamples=264,
+        # train_subsamples=None,
+        # val_subsamples=None,
+        train_subsamples=264,
         # val_subsamples=128,
-        # val_subsamples=72, # ablation
+        val_subsamples=72, # ablation
 
         # separate_training_by_init_period=ClimPeriod.MONTH,
         separate_training_by_init_period=None,
@@ -135,33 +135,33 @@ def make_settings(
 
         # NN
         net_name="SmaAt_UNet",
-        smaatunet_kwargs=dict(
-            reduction_ratio=16,
-            depth=5,
-            kernels_per_layer=2,
-            conv_kernel_size=7,
-            cbam_kernel_size=7,
-            base_channels=64,
-            bilinear=True,
-            use_cbam=True,
-            use_unet_skip_connections=True,
-            # longitude_padding="circular", # global (seasonal)
-            # longitude_padding="zero", # creates artifacts near the border
-            # longitude_padding="replicate", # regional (weather)
-        ),
+        # smaatunet_kwargs=dict(
+        #     reduction_ratio=16,
+        #     depth=5,
+        #     kernels_per_layer=2,
+        #     conv_kernel_size=7,
+        #     cbam_kernel_size=7,
+        #     base_channels=64,
+        #     bilinear=True,
+        #     use_cbam=True,
+        #     use_unet_skip_connections=True,
+        #     # longitude_padding="circular", # global (seasonal)
+        #     # longitude_padding="zero", # creates artifacts near the border
+        #     # longitude_padding="replicate", # regional (weather)
+        # ),
 
         # Small UNet for quick tests
-        # smaatunet_kwargs=dict(
-        #     reduction_ratio=8,
-        #     depth=2,
-        #     kernels_per_layer=1,
-        #     conv_kernel_size=3,
-        #     cbam_kernel_size=7,
-        #     base_channels=16,
-        #     bilinear=True,
-        #     use_cbam=False,
-        #     use_unet_skip_connections=True,
-        # ),
+        smaatunet_kwargs=dict(
+            reduction_ratio=8,
+            depth=2,
+            kernels_per_layer=1,
+            conv_kernel_size=3,
+            cbam_kernel_size=7,
+            base_channels=16,
+            bilinear=True,
+            use_cbam=False,
+            use_unet_skip_connections=True,
+        ),
 
         # net_name="ConvNeXtTransformerUNet",
         # convnext_kwargs=dict(
