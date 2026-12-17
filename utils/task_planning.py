@@ -1,10 +1,39 @@
-
+import hashlib
+import json
 import os
 from pathlib import Path
 
 from earthml import ParallelDimension
-
 from machines.profile import MachineProfile
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+    ).hexdigest()
+
+
+def task_plan_signatures(groups) -> tuple[str, str]:
+    """Return ordered group assignment and grouping-independent task digests"""
+    configs = {}
+    assignments = []
+    all_tasks = []
+
+    for group in groups:
+        tasks = []
+        for task in group.tasks:
+            s = task.settings
+            path = str(s.exp_dir.resolve())
+            if path not in configs:
+                configs[path] = _digest(s.config_dict())
+            identity = (path, configs[path], task.spec.name, task.member)
+            tasks.append(_digest(identity))
+
+        tasks.sort()
+        assignments.append((group.index, tasks))
+        all_tasks.extend(tasks)
+
+    return _digest(assignments), _digest(sorted(all_tasks))
 
 
 def report_task_groups(
@@ -15,8 +44,7 @@ def report_task_groups(
     *,
     machine: MachineProfile,
 ) -> None:
-    """Report the resolved task plan for local and LSF planning."""
-
+    """Report the resolved task plan for local and LSF planning"""
     logger.info("Machine profile: %s", machine.name)
     logger.info("Campaign: %s", root.name)
     logger.info("Parallel dimensions: %s", parallel_by)
@@ -39,10 +67,11 @@ def report_task_groups(
 
     logger.info("Total groups: %d", len(groups))
 
-    # Machine-readable record consumed by submit.sh
     if os.environ.get("MLBC_SUBMIT_PLAN") == "1":
+        assignments, tasks = task_plan_signatures(groups)
+
         print(
-            f"MLBC_PLAN\t{machine.name}\t"
-            f"{root.name}\t{len(groups)}",
+            f"MLBC_PLAN\t{machine.name}\t{root.name}\t{len(groups)}",
             flush=True,
         )
+        print(f"MLBC_SIGNATURE\t{assignments}\t{tasks}", flush=True)
