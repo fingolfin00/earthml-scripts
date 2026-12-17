@@ -1,13 +1,12 @@
-from pathlib import Path
+from functools import partial
 from typing import Literal
 
 from earthml import Settings, LeadtimeUnit, ClimPeriod, ExperimentConfig
+from machines.profile import ExperimentPaths, MachineProfile
 
 
 # Seasonal
 EXPERIMENT_NAME = "experiments"
-
-EXPERIMENTS_ROOT = Path(f"/Users/jacopodallaglio/ML/training/seasonal/{EXPERIMENT_NAME}")
 
 REGIONS = {
     # "ConUS": {
@@ -38,7 +37,6 @@ VARIABLES = [
     # "v10",
     # "sst",
     # "tprate",
-    # "tcc",
     # Ocean
     # "mlotst",
     # "ssh",
@@ -109,7 +107,13 @@ ABLATIONS = {
 }
 
 
-def make_settings(var: str, region_name: str, region_location: dict | None) -> Settings:
+def make_settings(
+    var: str,
+    region_name: str,
+    region_location: dict | None,
+    *,
+    paths: ExperimentPaths,
+) -> Settings:
     if var in {"mlotst", "ssh", "sss", "t20d"}:
         var_type_fc = "ocean"
         reanalysis_model = "oras5"
@@ -118,11 +122,7 @@ def make_settings(var: str, region_name: str, region_location: dict | None) -> S
         reanalysis_model = "era5"
 
     return Settings(
-        root_dir=Path("/Users/jacopodallaglio/ML/training/seasonal"),
-        data_root_dir=None,
-        exp_root_dir=EXPERIMENTS_ROOT,
-        plot_root_dir=None,
-        profiling_root_dir=None,
+        **paths.settings_kwargs(),
 
         extra_suffix_folder="",
 
@@ -213,7 +213,6 @@ def make_settings(var: str, region_name: str, region_location: dict | None) -> S
         ensemble_encoding=False,
         spatial_encoding=False,
         orography_encoding=False,
-        orography_path=Path("/Users/jacopodallaglio/ML/training/seasonal/data/input/era5_orography.zarr"),
 
         input_realization_avg=False, # pass esemble mean for input
 
@@ -377,11 +376,13 @@ def make_settings(var: str, region_name: str, region_location: dict | None) -> S
     )
 
 
-CONFIG = ExperimentConfig(
-    root=EXPERIMENTS_ROOT,
-    settings_factory=make_settings,
-    variables=VARIABLES,
-    regions=REGIONS,
-    ablations=ABLATIONS,
-    ablation_mode=ABLATION_MODE,
-)
+def make_config(machine: MachineProfile) -> ExperimentConfig:
+    paths = machine.experiment_paths("seasonal", EXPERIMENT_NAME)
+    return ExperimentConfig(
+        root=paths.exp_root_dir,
+        settings_factory=partial(make_settings, paths=paths),
+        variables=VARIABLES,
+        regions=REGIONS,
+        ablations=ABLATIONS,
+        ablation_mode=ABLATION_MODE,
+    )

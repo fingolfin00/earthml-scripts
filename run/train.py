@@ -17,8 +17,16 @@ from earthml.logging import (
     link_job_log,
 )
 
-# from configs.seasonal import CONFIG
-from configs.weather import CONFIG
+# Scientific configuration
+from configs.seasonal import make_config
+# from configs.weather import make_config
+
+# Machine configuration
+from machines.macstudio import MACHINE
+# from machines.juno import MACHINE
+from machines.profile import match_saved_settings
+
+CONFIG = make_config(MACHINE)
 
 
 # Empty: sequential. Otherwise partition tasks by these dimensions
@@ -28,12 +36,11 @@ PARALLEL_BY: tuple[ParallelDimension, ...] = (
 )
 
 EXECUTION = ExecutionSettings(
-    # torch_workers=0, # seasonal
-    torch_workers=4, # weather
+    torch_workers=MACHINE.torch_workers,
     force_retrain=False,
     dry_run=False,
     deterministic=False,
-    cudnn_benchmark=True,
+    cudnn_benchmark=MACHINE.cudnn_benchmark,
     channels_last=False,
     profiling_mode="full",
     log_every_n_steps=1,
@@ -62,6 +69,7 @@ def main() -> None:
 
     with scope:
         if not planning_only:
+            logger.info("Machine profile: %s", MACHINE.name)
             logger.info("Execution: %s", get_execution_id())
             job_log = link_job_log(application_log_dir)
             if job_log is not None:
@@ -82,6 +90,8 @@ def main() -> None:
         logger.info("Selected group %d/%d: %s (%d tasks)", group.index, len(groups), group.key, len(group.tasks))
 
         for s, task_keys in group.iter_configurations():
+            if s.config_path.is_file():
+                s = match_saved_settings(s)
             train(
                 s,
                 execution=EXECUTION,

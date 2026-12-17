@@ -54,13 +54,18 @@ from earthml.experiments import (
     select_task_group,
 )
 
-from earthml.base.settings import CONFIG_COMPARE_IGNORE
 from earthml.experiments.execution import configure_runtime
 from earthml.experiments.concurrency import configuration_scope
 from earthml.experiments.artifacts import normalized_prediction_store
 
-# from configs.weather import CONFIG
-from configs.seasonal import CONFIG
+# Scientific configuration
+from configs.seasonal import make_config
+# from configs.weather import make_config
+
+# Machine configuration
+from machines.macstudio import MACHINE
+# from machines.juno import MACHINE
+from machines.profile import match_saved_settings
 
 logger = get_logger()
 
@@ -85,8 +90,7 @@ STANDARD_INFERENCE = InferenceSettings(
     weights="best",
     force_inference=False,
     save_normalized_fields=False,
-    torch_workers=0, # seasonal
-    # torch_workers=4, # weather
+    torch_workers=MACHINE.torch_workers,
     deterministic=False,
     cudnn_benchmark=False,
     channels_last=False,
@@ -95,7 +99,7 @@ STANDARD_INFERENCE = InferenceSettings(
 
 # Empty: sequential. Otherwise partition tasks by these dimensions
 PARALLEL_BY: tuple[ParallelDimension, ...] = (
-    "leadtime",
+    # "leadtime",
     # "configuration",
 )
 
@@ -106,19 +110,11 @@ CONSOLIDATE_AFTER_INFERENCE = True
 # Custom
 # -------------------
 
-# Seasonal
-# EXP_NAME = "experiments"
-
-# Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_target"
-# EXP_NAME = "weather_atmo_architecture"
-EXP_NAME = "weather_atmo_debug_separated"
-
-EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
-)
+# Used for saved-experiment discovery (USE_CONFIG=False) and custom inference.
+SAVED_EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "seasonal"
+EXP_NAME = "experiments"
+# SAVED_EXPERIMENT_TYPE = "weather"
+# EXP_NAME = "weather_atmo_debug_separated"
 
 VARIABLES = [
     # Atmosphere
@@ -170,8 +166,7 @@ CUSTOM_INFERENCE = InferenceSettings(
     weights="best",
     force_inference=True,  # Overwrite existing custom outputs.
     save_normalized_fields=True,
-    torch_workers=0, # seasonal
-    # torch_workers=4, # weather
+    torch_workers=MACHINE.torch_workers,
     deterministic=False,
     cudnn_benchmark=False,
     channels_last=False,
@@ -1275,7 +1270,12 @@ def main() -> None:
     logger = configure_logging()
 
     use_config = INFERENCE_MODE == "standard" and USE_CONFIG
-    root = CONFIG.root if use_config else EXPERIMENTS_ROOT
+    if use_config:
+        config = make_config(MACHINE)
+        root = config.root
+    else:
+        paths = MACHINE.experiment_paths(SAVED_EXPERIMENT_TYPE, EXP_NAME)
+        root = paths.exp_root_dir
     log_dir = root / "logs"
 
     raw_index = os.environ.get("MLBC_TASK_GROUP")
@@ -1300,17 +1300,21 @@ def main() -> None:
     )
     with scope:
         if not list_groups:
+            logger.info("Machine profile: %s", MACHINE.name)
             logger.info("Execution: %s", get_execution_id())
             job_log = link_job_log(log_dir)
             if job_log is not None:
                 logger.info("Job log: %s", job_log)
 
         if use_config:
-            candidates = list(CONFIG.iter_settings())
+            candidates = list(config.iter_settings())
         else:
-            candidates = list(get_experiment_configs(
-                root, var_fc=set(VARIABLES), region_name=set(REGIONS), **FILTERS,
-            ))
+            candidates = [
+                paths.relocate_saved_settings(s)
+                for s in get_experiment_configs(
+                    root, var_fc=set(VARIABLES), region_name=set(REGIONS), **FILTERS,
+                )
+            ]
         if not candidates:
             raise RuntimeError("No matching experiments found")
 
@@ -1335,18 +1339,7 @@ def main() -> None:
         settings = []
         for expected, task_keys in selected:
             if use_config:
-                if not expected.config_path.is_file():
-                    raise FileNotFoundError(f"Training config missing: {expected.config_path}")
-
-                saved = Settings.from_json(expected.config_path)
-
-                differences = expected.config_differences(saved, ignore=CONFIG_COMPARE_IGNORE)
-                if differences:
-                    raise RuntimeError(
-                        f"Saved configuration differs from CONFIG: "
-                        f"{expected.config_path}: {differences}"
-                    )
-                settings.append((saved, task_keys))
+                settings.append((match_saved_settings(expected), task_keys))
             else:
                 settings.append((expected, task_keys))
 

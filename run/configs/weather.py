@@ -1,16 +1,16 @@
-from pathlib import Path
+from functools import partial
 from typing import Literal
 
 from earthml import Settings, LeadtimeUnit, ClimPeriod, ExperimentConfig
+from machines.profile import ExperimentPaths, MachineProfile
 
 
 # Weather
-# EXPERIMENT_NAME = "weather_atmo"
+EXPERIMENT_NAME = "weather_atmo"
+# EXPERIMENT_NAME = "weather_atmo_debug"
 # EXPERIMENT_NAME = "weather_atmo_architecture"
 # EXPERIMENT_NAME = "weather_atmo_encoding"
 # EXPERIMENT_NAME = "weather_atmo_target"
-
-EXPERIMENTS_ROOT = Path(f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXPERIMENT_NAME}")
 
 REGIONS = {
     "ConUS": {
@@ -39,8 +39,6 @@ VARIABLES = [
     # "d2m",
     # "u10",
     # "v10",
-    # "sst",
-    # "tprate",
     # "tcc",
     # Ocean
     # "mlotst",
@@ -112,13 +110,15 @@ ABLATIONS = {
 }
 
 
-def make_settings(var: str, region_name: str, region_location: dict | None) -> Settings:
+def make_settings(
+    var: str,
+    region_name: str,
+    region_location: dict | None,
+    *,
+    paths: ExperimentPaths,
+) -> Settings:
     return Settings(
-        root_dir=None,
-        data_root_dir=Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo"),
-        exp_root_dir=EXPERIMENTS_ROOT,
-        plot_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/plots/{EXPERIMENT_NAME}"),
-        profiling_root_dir=Path(f"/work/cmcc/jd19424/ML/MLBC/profiling/{EXPERIMENT_NAME}"),
+        **paths.settings_kwargs(),
 
         extra_suffix_folder="",
         # extra_suffix_folder="depth5_baseC64RR16_CKS7",
@@ -238,7 +238,6 @@ def make_settings(var: str, region_name: str, region_location: dict | None) -> S
         ensemble_encoding=False,
         spatial_encoding=False,
         orography_encoding=False,
-        orography_path=Path("/work/cmcc/jd19424/ML/MLBC/data/orography/era5_orography.zarr"),
 
         input_realization_avg=False, # pass esemble mean for input
 
@@ -404,11 +403,13 @@ def make_settings(var: str, region_name: str, region_location: dict | None) -> S
     )
 
 
-CONFIG = ExperimentConfig(
-    root=EXPERIMENTS_ROOT,
-    settings_factory=make_settings,
-    variables=VARIABLES,
-    regions=REGIONS,
-    ablations=ABLATIONS,
-    ablation_mode=ABLATION_MODE,
-)
+def make_config(machine: MachineProfile) -> ExperimentConfig:
+    paths = machine.experiment_paths("weather", EXPERIMENT_NAME)
+    return ExperimentConfig(
+        root=paths.exp_root_dir,
+        settings_factory=partial(make_settings, paths=paths),
+        variables=VARIABLES,
+        regions=REGIONS,
+        ablations=ABLATIONS,
+        ablation_mode=ABLATION_MODE,
+    )
