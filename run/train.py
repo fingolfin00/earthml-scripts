@@ -44,7 +44,7 @@ EXECUTION = ExecutionSettings(
     deterministic=False,
     cudnn_benchmark=MACHINE.cudnn_benchmark,
     channels_last=False,
-    profiling_mode="full",
+    profiling_mode="off",
     log_every_n_steps=1,
     debug_month_sampler=False,
 )
