@@ -15,14 +15,22 @@ from earthml.plots import safe_label
 # Configuration
 # ============================================================================
 
-EXP_NAME = "weather_atmo"
+# Seasonal
+EXP_NAME = "experiments"
+
+# Weather
+# EXP_NAME = "weather_atmo"
+# EXP_NAME = "weather_atmo_target"
+# EXP_NAME = "weather_atmo_architecture"
 
 EXPERIMENTS_ROOT = Path(
-    f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
+    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
+    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
 )
 
 OUTPUT_ROOT = Path(
-    f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
+    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
+    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
 )
 
 # ----------------------------------------------------------------------------
@@ -30,8 +38,8 @@ OUTPUT_ROOT = Path(
 # ----------------------------------------------------------------------------
 
 FILTERS = dict(
-    var_fc="t2m",
-    var_an="t2m",
+    # var_fc="t2m",
+    # var_an="t2m",
     region_name="ConUS",
 )
 

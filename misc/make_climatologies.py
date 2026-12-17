@@ -25,7 +25,7 @@ from earthml.metrics import calculate_save_and_subset_climatologies
 def main() -> None:
     # Get configs
 
-    experiments_root = Path("/Users/jacopodallaglio/ML/training/seasonal/experiments")
+    experiments_root = Path("/work/cmcc/jd19424/ML/MLBC/experiments/weather_atmo")
 
     variables = [
         # Atmo
@@ -44,10 +44,10 @@ def main() -> None:
         # "t20d",
     ]
     regions = [
-        # "ConUS",
+        "ConUS",
         # "Europe",
         # "Pacific",
-        "World",
+        # "World",
         # None, # accept all
     ]
 

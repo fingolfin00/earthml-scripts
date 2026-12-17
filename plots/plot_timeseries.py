@@ -40,11 +40,11 @@ warnings.filterwarnings("ignore", category=PerformanceWarning)
 
 # Seasonal
 EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
 
 # Weather
 # EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_encoding"
+# EXP_NAME = "weather_atmo_target"
+# EXP_NAME = "weather_atmo_architecture"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
@@ -93,7 +93,7 @@ DPI = 300
 # Rolling mean
 # ==========================================================
 
-# Number of samples, not days.
+# Number of samples
 ROLLING_MEAN_WINDOW = None
 # ROLLING_MEAN_WINDOW = 30
 ROLLING_MEAN_CENTER = True
@@ -121,10 +121,20 @@ CLIM_ROLLING_WINDOW = None
 # Time selection
 # ==========================================================
 
-TIME_RANGE: tuple[str, str] | Literal["train", "val", "test", "train_val", "full"] = "test"
-# TIME_RANGE = ("2025-01-01", "2025-10-31")
+TIME_RANGE: tuple[str, str] | Literal[
+    "train", "val", "test", "train_val", "full"
+] = (
+    "test"
+    # ("2025-02-01", "2025-02-28")
+)
 
-CLIM_TIME_RANGE: tuple[str, str] | Literal["train", "val", "test", "train_val", "full"] = "train"
+CLIM_TIME_RANGE: tuple[str, str] | Literal[
+    "train", "val", "test", "train_val", "full"
+] = (
+    "train" # seasonal
+    # "train_val" # weather
+)
+
 INFERENCE_PERIOD: tuple[str, str] | None = None
 
 # ==========================================================

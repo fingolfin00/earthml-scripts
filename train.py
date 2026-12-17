@@ -17,19 +17,19 @@ from earthml.logging import (
     link_job_log,
 )
 
-from configs.seasonal import CONFIG
-# from configs.weather import CONFIG
+# from configs.seasonal import CONFIG
+from configs.weather import CONFIG
 
 
-# Empty: sequential. Otherwise partition tasks by these dimensions.
+# Empty: sequential. Otherwise partition tasks by these dimensions
 PARALLEL_BY: tuple[ParallelDimension, ...] = (
     "leadtime",
     # "configuration",
 )
 
 EXECUTION = ExecutionSettings(
-    torch_workers=0, # seasonal
-    # torch_workers=4, # weather
+    # torch_workers=0, # seasonal
+    torch_workers=4, # weather
     force_retrain=False,
     dry_run=False,
     deterministic=False,

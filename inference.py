@@ -59,8 +59,8 @@ from earthml.experiments.execution import configure_runtime
 from earthml.experiments.concurrency import configuration_scope
 from earthml.experiments.artifacts import normalized_prediction_store
 
-from configs.seasonal import CONFIG
 # from configs.weather import CONFIG
+from configs.seasonal import CONFIG
 
 logger = get_logger()
 
@@ -71,6 +71,10 @@ logger = get_logger()
 # Standard: reproduce the original train/val/test prediction and consolidation
 # Custom: run the existing custom-window and feature-map workflow
 INFERENCE_MODE: Literal["standard", "custom"] = "standard"
+
+# -------------------
+# Standard
+# -------------------
 
 # True: use exactly the configurations selected in CONFIG, then load their saved config.json
 # False: select saved experiments with the filters below
@@ -88,24 +92,31 @@ STANDARD_INFERENCE = InferenceSettings(
     channels_last=False,
     log_monthly=False,
 )
+
+# Empty: sequential. Otherwise partition tasks by these dimensions
+PARALLEL_BY: tuple[ParallelDimension, ...] = (
+    "leadtime",
+    # "configuration",
+)
+
 CONSOLIDATE_ONLY = False
 CONSOLIDATE_AFTER_INFERENCE = True
 
-# Custom inference configuration
+# -------------------
+# Custom
+# -------------------
+
 # Seasonal
-EXPERIMENT_NAME = "experiments"
-# EXPERIMENT_NAME = "experiment_new"
+EXP_NAME = "experiments"
 
 # Weather
-# EXPERIMENT_NAME = "weather_atmo"
-# EXPERIMENT_NAME = "weather_atmo_debug_separated"
-# EXPERIMENT_NAME = "weather_atmo_architecture"
-# EXPERIMENT_NAME = "weather_atmo_ablation_fixed_val"
-# EXPERIMENT_NAME = "weather_atmo_short_zero_vs_replicate_padding"
+# EXP_NAME = "weather_atmo"
+# EXP_NAME = "weather_atmo_target"
+# EXP_NAME = "weather_atmo_architecture"
 
 EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXPERIMENT_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXPERIMENT_NAME}"
+    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
+    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
 )
 
 VARIABLES = [
@@ -158,7 +169,8 @@ CUSTOM_INFERENCE = InferenceSettings(
     weights="best",
     force_inference=True,  # Overwrite existing custom outputs.
     save_normalized_fields=True,
-    torch_workers=0,
+    torch_workers=0, # seasonal
+    # torch_workers=4, # weather
     deterministic=False,
     cudnn_benchmark=False,
     channels_last=False,

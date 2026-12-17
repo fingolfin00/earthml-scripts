@@ -40,7 +40,10 @@ from normalized_maps import (
 # Configuration
 # ============================================================================
 
-EXP_NAME = "weather_atmo"
+# EXP_NAME = "weather_atmo"
+EXP_NAME = "weather_atmo_variables"
+# EXP_NAME = "weather_atmo_one_year_test"
+
 EXPERIMENTS_ROOT = Path(
     f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
 )
@@ -56,8 +59,8 @@ INTERPOLATE_ANALYSIS = False  # weather
 # ----------------------------------------------------------------------------
 
 FILTERS = dict(
-    var_fc="t2m",
-    var_an="t2m",
+    # var_fc="t2m",
+    # var_an="t2m",
     region_name="ConUS",
 )
 
@@ -83,15 +86,15 @@ PLOT_SPLIT: Literal["train", "val", "test"] = "test"
 PLOT_CHANNELS: list[int] | None = None
 
 # Initialization times to plot. None -> all times in the selected split
-WANTED_TIMES: list[str] | None = [
-    "2025-03-08T00:00:00", # B1 t2m 72h
-    "2025-02-02T00:00:00", # B4 t2m 72h, near W3 in stb-vs-mean scatter
-    "2025-02-13T00:00:00", # W1 t2m 72h
-    "2025-01-03T00:00:00", # W2 t2m 72h
-    "2025-02-06T00:00:00", # W3 t2m 72h
-    "2025-02-18T00:00:00", # W4 t2m 72h
-]
-# WANTED_TIMES: list[str] | None = None
+# WANTED_TIMES: list[str] | None = [
+#     "2025-03-08T00:00:00", # B1 t2m 72h
+#     "2025-02-02T00:00:00", # B4 t2m 72h, near W3 in stb-vs-mean scatter
+#     "2025-02-13T00:00:00", # W1 t2m 72h
+#     "2025-01-03T00:00:00", # W2 t2m 72h
+#     "2025-02-06T00:00:00", # W3 t2m 72h
+#     "2025-02-18T00:00:00", # W4 t2m 72h
+# ]
+WANTED_TIMES: list[str] | None = None
 
 # If multiple network samples correspond to one initialization, the
 # performance-facing analyses average their spectra at each wavenumber
@@ -164,17 +167,17 @@ N_WORST_TIMESTEPS = 4
 # Plots / outputs
 # ----------------------------------------------------------------------------
 
-PLOT_SELECTED_TIMES = True
-PLOT_BEST_WORST_SPECTRA = True
-PLOT_SPEARMAN_VS_WAVENUMBER = True
-PLOT_ALL_TEST_MEDIAN = True
+PLOT_SELECTED_TIMES = False
+PLOT_BEST_WORST_SPECTRA = False
+PLOT_SPEARMAN_VS_WAVENUMBER = False
+PLOT_ALL_TEST_MEDIAN = False
 
 # Spatial Fourier reconstructions for WANTED_TIMES.
-PLOT_SELECTED_FILTERED_FIELDS = True
-PLOT_LOWPASS_FIELDS = True
-PLOT_HIGHPASS_FIELDS = True
-PLOT_HIGHFREQ_RMS_FIELDS = True
-PLOT_ORIGINAL_FIELDS = True
+PLOT_SELECTED_FILTERED_FIELDS = False
+PLOT_LOWPASS_FIELDS = False
+PLOT_HIGHPASS_FIELDS = False
+PLOT_HIGHFREQ_RMS_FIELDS = False
+PLOT_ORIGINAL_FIELDS = False
 HIGHFREQ_RMS_SIGMA = 2.0
 
 # Use the same symmetric color scale for all wanted times within each

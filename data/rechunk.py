@@ -7,18 +7,18 @@ from dask.diagnostics.progress import ProgressBar
 from numcodecs import Blosc
 
 
-INPUT_DIR = Path("/Users/jacopodallaglio/ML/training/seasonal/data/input")
+INPUT_DIR = Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo/input")
 
 variables = [
     # Atmo
     # "tcc",
-    "mslp",
+    # "mslp",
     "v10",
     "u10",
     "t2m",
     "d2m",
-    "sst",
-    "tprate",
+    # "sst",
+    # "tprate",
     # Ocean
     # "mlotst",
     # "sss",
@@ -26,12 +26,12 @@ variables = [
 ]
 
 types = [
-    "era5",
+    # "era5",
     # "oras5",
-    "sps4_atmo",
+    # "sps4_atmo",
     # "sps4_ocean",
     # "forecast",
-    # "analysis",
+    "analysis",
 ]
 
 compressor = Blosc(
@@ -69,12 +69,12 @@ for typ in types:
 
         chunks = {
             "time": 64 if "realization" not in ds.dims else 16,
-            "latitude": -1,
-            "longitude": -1,
+            "latitude": 256,
+            "longitude": 256,
         }
 
         if "leadtime" in ds.dims:
-            chunks["leadtime"] = -1
+            chunks["leadtime"] = 1
 
         if "realization" in ds.dims:
             chunks["realization"] = -1

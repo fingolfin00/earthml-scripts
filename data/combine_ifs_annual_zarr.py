@@ -9,8 +9,8 @@ DATA_DIR = Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo/raw")
 OUT_DIR = Path("/work/cmcc/jd19424/ML/MLBC/data/weather_atmo/input")
 
 TYPE = "analysis"
-VAR = "v10"
-VAR_OUT = "v10"
+VAR = "tcc"
+VAR_OUT = "tcc"
 
 paths = sorted(DATA_DIR.glob(f"{TYPE}_{VAR}_*.zarr"))
 

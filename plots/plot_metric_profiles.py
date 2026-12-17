@@ -52,31 +52,11 @@ from earthml.plots import (
 
 # Seasonal
 EXP_NAME = "experiments"
-# EXP_NAME = "experiments_ensemble_encoding"
-# EXP_NAME = "experiments_encoding"
-# EXP_NAME = "experiments_architecture"
-# EXP_NAME = "experiments_short"
-# EXP_NAME = "experiments_target_channel_norm"
-# EXP_NAME = "experiments_target_medium_net_channel_norm"
-# EXP_NAME = "experiments_target_small_net_channel_norm"
-# EXP_NAME = "experiments_target"
-# EXP_NAME = "experiment_new"
 
 # Weather
 # EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_architecture"
-# EXP_NAME = "weather_atmo_short"
-# EXP_NAME = "weather_atmo_debug"
-# EXP_NAME = "weather_atmo_encoding_short"
-# EXP_NAME = "weather_atmo_encoding"
-# EXP_NAME = "weather_atmo_seed"
-# EXP_NAME = "weather_atmo_normalization"
-# EXP_NAME = "weather_atmo_residual_normalization"
-# EXP_NAME = "weather_atmo_target_small_net"
 # EXP_NAME = "weather_atmo_target"
-# EXP_NAME = "weather_atmo_variables"
-# EXP_NAME = "weather_atmo_ablation"
-# EXP_NAME = "weather_atmo_short_zero_vs_replicate_padding"
+# EXP_NAME = "weather_atmo_architecture"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
@@ -85,7 +65,7 @@ EXPERIMENTS_ROOT = Path(
 
 COMMON_PLOT_DIR = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}/plots"
-    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}/common"
+    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}/plots/common"
 )
 
 # ==========================================================
@@ -147,7 +127,7 @@ NEURAL_MEMBER_LINESTYLE = "--"
 # ==========================================================
 
 # Individual experiments
-PLOT_INDIVIDUAL_LEADTIME_PROFILES = False
+PLOT_INDIVIDUAL_LEADTIME_PROFILES = True
 PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES = False
 
 # Combined variables
@@ -157,7 +137,7 @@ PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES = False
 # Combined experiments
 PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES = False
 PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES = False
-PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES = True
+PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES = False
 
 # ==========================================================
 # Time selection
@@ -193,18 +173,15 @@ CLIM_TIME_RANGE: tuple[str, str] | Literal[
 
 CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW = None
+# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
+# CLIM_ROLLING_WINDOW = 31
+# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR
+# CLIM_ROLLING_WINDOW = None
 
 # Period grouping reference:
 #   "init"  -> group metrics by forecast initialization time
 #   "valid" -> group metrics by forecast valid time (init + lead time)
 PERIOD_REFERENCE = "valid"
-
-
-# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
-# CLIM_ROLLING_WINDOW = 31
-
-# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR
-# CLIM_ROLLING_WINDOW = None
 
 # ==========================================================
 # Metric aggregation
@@ -241,12 +218,12 @@ LEADTIME_PROFILE_LABEL = f"Lead time [{LEADTIME_UNITS.value}]"
 METRICS = [
     # Deterministic metrics - absolute fields
     "bias",
-    "mae",
+    # "mae",
     # "mse",
     "rmse",
     # "nrmse",
     # "corr",
-    "scc",
+    # "scc",
     # "r2",
     # "fc_std",
     # "an_std",
@@ -341,10 +318,10 @@ VARIABLES = [
 ]
 
 REGIONS = [
-    "ConUS",
+    # "ConUS",
     # "Europe",
     # "Pacific",
-    # "World",
+    "World",
     # None,
 ]
 
@@ -567,8 +544,8 @@ COMBINED_VARIABLE_PLOT_LEGEND = False
 COMBINE_COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES = False
 
 # None -> use every available lead time
-COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES = [6,] # seasonal
-# COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES = [72,] # weather
+# COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES = [6,] # seasonal
+COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES = [72,] # weather
 # COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES = None
 
 # When lead times are combined, use shades of each variable's base color
@@ -711,7 +688,7 @@ COMPARISON_LABELS = None
 
 COMPARISON_COLORS = None
 
-COMPARISON_LABEL_USE_INDEX = True # use numerical index for experiment curves and experiment-axis tick labels
+COMPARISON_LABEL_USE_INDEX = False # use numerical index for experiment curves and experiment-axis tick labels
 
 COMPARISON_LABEL_FIELDS = {
     "seed": "seed",
@@ -769,12 +746,12 @@ COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_SHADE_RANGE = (0.2, 1.0)
 # This is especially useful for ablation studies such as sample size
 
 # None -> use every available lead time
-# COMBINED_EXPERIMENT_AXIS_LEADTIMES = None
-COMBINED_EXPERIMENT_AXIS_LEADTIMES = [6]
+COMBINED_EXPERIMENT_AXIS_LEADTIMES = None
+# COMBINED_EXPERIMENT_AXIS_LEADTIMES = [6]
 # COMBINED_EXPERIMENT_AXIS_LEADTIMES = [72]
 
 # Combine all selected lead times in one experiment-axis figure
-COMBINE_COMBINED_EXPERIMENT_AXIS_LEADTIMES = False
+COMBINE_COMBINED_EXPERIMENT_AXIS_LEADTIMES = True
 
 # When combined: "shades" or "colors" for lead-time curves
 COMBINED_EXPERIMENT_AXIS_LEADTIME_COLORS = "colors"
@@ -796,8 +773,8 @@ COMBINED_EXPERIMENT_AXIS_CONNECT = True
 # None -> use comparison_name with underscores replaced by spaces
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Training samples"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Target modes"
-# COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
-COMBINED_EXPERIMENT_AXIS_LABEL = None
+COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
+# COMBINED_EXPERIMENT_AXIS_LABEL = None
 COMBINED_EXPERIMENT_AXIS_TICK_ROTATION = 45
 
 # ==========================================================

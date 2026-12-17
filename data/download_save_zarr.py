@@ -25,8 +25,8 @@ from earthml import Settings
 
 s = Settings()
 
-# OUTDIR_ROOT = Path("/work/cmcc/jd19424/ML/MLBC/data/seasonal/download")
-OUTDIR_ROOT = Path("/Users/jacopodallaglio/ML/training/seasonal/data/download")
+OUTDIR_ROOT = Path("/work/cmcc/jd19424/ML/MLBC/data/seasonal/download")
+# OUTDIR_ROOT = Path("/Users/jacopodallaglio/ML/training/seasonal/data/download")
 OUTDIR_SPS4 = OUTDIR_ROOT / "sps4_seasonal"
 OUTDIR_ERA5 = OUTDIR_ROOT / "era5_monthly"
 OUTDIR_ORAS5 = OUTDIR_ROOT / "oras5_monthly"
@@ -105,8 +105,8 @@ CANONICAL_VARS = {
     "mlotstheta001": "mlotst",
     "somxl010": "mlotst",
 }
-OUTDIR_ZARR = Path("/Users/jacopodallaglio/ML/training/seasonal/data/input")
-# OUTDIR_ZARR = Path("/work/cmcc/jd19424/ML/MLBC/data/orography")
+# OUTDIR_ZARR = Path("/Users/jacopodallaglio/ML/training/seasonal/data/input")
+OUTDIR_ZARR = Path("/work/cmcc/jd19424/ML/MLBC/data/orography")
 OUTDIR_ZARR.mkdir(parents=True, exist_ok=True)
 
 ERA5_GEOPOTENTIAL_FILE = OUTDIR_ERA5 / "era5_geopotential.nc"

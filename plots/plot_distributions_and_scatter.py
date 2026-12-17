@@ -155,13 +155,11 @@ ANOMALY_PERFORMANCE_METRICS = {
 
 # Seasonal
 EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
 
 # Weather
 # EXP_NAME = "weather_atmo"
+# EXP_NAME = "weather_atmo_target"
 # EXP_NAME = "weather_atmo_architecture"
-# EXP_NAME = "weather_atmo_ablation_fixed_val"
-# EXP_NAME = "weather_atmo_short_zero_vs_replicate_padding"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
@@ -172,6 +170,7 @@ OUTPUT_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
     # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
 )
+
 INTERPOLATE_ANALYSIS = True # seasonal
 # INTERPOLATE_ANALYSIS = False # weather
 BUILD_ANALYSIS = True
@@ -206,7 +205,7 @@ REGIONS = [
 
 FILTERS = dict(
     net_name="SmaAt_UNet",
-    # target_mode="analysis",
+    target_mode="residual",
     loss_name="GeoMaskedMSELoss",
     # train_subsamples=264,
     # normalization_input_mean="channel",
@@ -246,7 +245,7 @@ DISTRIBUTION_BASELINE: BaselineName = "baseline_zero_correction"
 
 # Applies to both normalized and physical distribution/diagnostic fields
 # member: one member; all: every member separately; mean: ensemble maps first
-REALIZATION_MODE: RealizationMode = "mean"
+REALIZATION_MODE: RealizationMode = "all"
 
 # Only used for mean-std scatter backgrounds in member mode
 # Histograms/KDEs and diagnostics still use the selected member
@@ -457,8 +456,8 @@ MEAN_STD_REFERENCE_BANDS: list[ReferenceBandSpec] = [
 COLOR_BY_PERFORMANCE = True
 PERFORMANCE_SPLIT: Literal["train", "val", "test"] = "test"
 
-PERFORMANCE_METRIC = "rmse_anom" # seasonal
-# PERFORMANCE_METRIC = "rmse"
+# PERFORMANCE_METRIC = "rmse_anom" # seasonal
+PERFORMANCE_METRIC = "rmse"
 
 PERFORMANCE_METRICS_NORMALIZED = False
 
@@ -467,8 +466,8 @@ PERFORMANCE_METRICS_NORMALIZED = False
 # The default preserves the previous physical ensemble-mean performance setting.
 PERFORMANCE_REALIZATION_MODE: Literal["match", "mean"] = "match"
 
-PERFORMANCE_BASELINE: BaselineName = "baseline" # seasonal
-# PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
+# PERFORMANCE_BASELINE: BaselineName = "baseline" # seasonal
+PERFORMANCE_BASELINE: BaselineName = "baseline_zero_correction"
 
 PERFORMANCE_IMPROVEMENT_UNIT: ImprovementUnit = "Δ"
 PERFORMANCE_REFERENCE_TIME_PERIOD: PeriodReference = "init"

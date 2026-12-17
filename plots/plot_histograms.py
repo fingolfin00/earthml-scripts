@@ -37,13 +37,17 @@ def main() -> None:
     # Paths
     # ==========================================================
 
+    # Seasonal
+    exp_name = "experiments"
+
+    # Weather
     # exp_name = "weather_atmo"
-    exp_name = "weather_atmo_ablation_fixed_val"
-    # exp_name = "weather_atmo_short_zero_vs_replicate_padding"
+    # exp_name = "weather_atmo_target"
+    # exp_name = "weather_atmo_architecture"
 
     experiments_root = Path(
-        # "/Users/jacopodallaglio/ML/training/seasonal/experiments"
-        f"/work/cmcc/jd19424/ML/MLBC/experiments/{exp_name}"
+        "/Users/jacopodallaglio/ML/training/seasonal/experiments"
+        # f"/work/cmcc/jd19424/ML/MLBC/experiments/{exp_name}"
     )
 
     # ==========================================================
@@ -169,10 +173,10 @@ def main() -> None:
     ]
 
     regions = [
-        "ConUS",
+        # "ConUS",
         # "Europe",
         # "Pacific",
-        # "World",
+        "World",
         # None,
     ]
 
@@ -181,8 +185,8 @@ def main() -> None:
     # ==========================================================
 
     # ConUS
-    lat_range = (50, 25)
-    lon_range = (-130, -60)
+    # lat_range = (50, 25)
+    # lon_range = (-130, -60)
 
     # Europe
     # lat_range = (80, 30)
@@ -193,8 +197,8 @@ def main() -> None:
     # lon_range = (-195, -135)
 
     # Whole configured region
-    # lat_range = None
-    # lon_range = None
+    lat_range = None
+    lon_range = None
 
     # ==========================================================
     # Experiment selection
@@ -214,8 +218,8 @@ def main() -> None:
 
         loss_name="GeoMaskedMSELoss",
 
-        train_start="2019-10-14",
-        train_subsamples=1000,
+        # train_start="2019-10-14",
+        # train_subsamples=1000,
 
         # seasonal_encoding=True,
         # ensemble_encoding=True,

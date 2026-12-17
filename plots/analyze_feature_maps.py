@@ -62,10 +62,10 @@ VARIABLES = [
 ]
 
 REGIONS = [
-    # "ConUS",
+    "ConUS",
     # "Europe",
     # "Pacific",
-    "World",
+    # "World",
     # None,
 ]
 

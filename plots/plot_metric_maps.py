@@ -37,8 +37,8 @@ from earthml.plots import (
     plot_map,
 )
 
-from settings_plot_seasonal import VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG
-# from settings_plot_weather_atmo import VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG
+# from settings_plot_seasonal import VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG
+from settings_plot_weather_atmo import VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG
 
 from locations import CITY_LOCATIONS, SEA_LOCATIONS
 
@@ -49,13 +49,11 @@ from locations import CITY_LOCATIONS, SEA_LOCATIONS
 
 # Seasonal
 EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
 
 # Weather
 # EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_encoding"
-# EXP_NAME = "weather_atmo_normalization"
-# EXP_NAME = "weather_atmo_ablation_fixed_val"
+# EXP_NAME = "weather_atmo_target"
+# EXP_NAME = "weather_atmo_architecture"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
@@ -92,7 +90,7 @@ TICK_SIZE = None
 DPI = 300
 
 TITLE_STRFTIME = "%Y" # seasonal
-# title_strftime = "%m.%Y" # weather
+# TITLE_STRFTIME = "%m.%Y" # weather
 
 PLOT_MODELS = (
     "fc",
@@ -104,7 +102,7 @@ REGENERATE_PLOTS = (
     # "fc",
     # "clim-fc",
     # "mlfc",
-    # "improvement",
+    "improvement",
 )
 
 # ==========================================================
@@ -202,8 +200,8 @@ TIME_RANGE: tuple[str, str] | Literal["train", "val", "test", "train_val", "full
 # TIME_RANGE = ("2018-01-01", "2022-12-31")
 
 CLIM_TIME_RANGE: tuple[str, str] | Literal["train", "val", "test", "train_val", "full"] = (
-    "train" # seasonal
-    # "train_val" # weather
+    # "train" # seasonal
+    "train_val" # weather
 )
 
 INFERENCE_PERIOD = None
@@ -211,18 +209,18 @@ INFERENCE_PERIOD = None
 # INFERENCE_PERIOD = ("2025-01-01", "2025-05-12")
 
 PERIODS_REQUESTED = [
-    "01",
-    "02",
-    "03",
-    "04",
-    "05",
-    "06",
-    "07",
-    "08",
-    "09",
-    "10",
-    "11",
-    "12",
+    # "01",
+    # "02",
+    # "03",
+    # "04",
+    # "05",
+    # "06",
+    # "07",
+    # "08",
+    # "09",
+    # "10",
+    # "11",
+    # "12",
     "all",
 ]
 
@@ -230,13 +228,13 @@ PERIODS_REQUESTED = [
 # Leadtime
 # ==========================================================
 
-LEADTIMES = None  # All experiment lead times
-# LEADTIMES = [24, 48, 72]
+# LEADTIMES = None  # All experiment lead times
+LEADTIMES = [36]
 
-LEADTIME_UNITS = LeadtimeUnit.MONTHS # seasonal
-# LEADTIME_UNITS = LeadtimeUnit.HOURS # weather
+# LEADTIME_UNITS = LeadtimeUnit.MONTHS # seasonal
+LEADTIME_UNITS = LeadtimeUnit.HOURS # weather
 
-LEADTIME_AGG_MODE: LeadtimeAgg = "aggregated"
+LEADTIME_AGG_MODE: LeadtimeAgg = "single"
 # "single" for weather
 # "aggregated". for seasonal
 # "seasonal_window"
@@ -256,14 +254,14 @@ METRICS = [
     "bias",
     # "mae",
     # "mse",
-    # "rmse",
+    "rmse",
     # "nrmse",
     # "r2",
-    # "corr",
+    "corr",
     # "kendall_tau",
     # "fc_std",
     # "an_std",
-    # "std_ratio",
+    "std_ratio",
 
     # Gradient metrics
     # "fc_grad_mag",
@@ -278,17 +276,17 @@ METRICS = [
     # "regression_slope",
 
     # Deterministic metrics - anomaly fields
-    "bias_anom",
-    "mae_anom",
+    # "bias_anom",
+    # "mae_anom",
     # "mse_anom",
-    "rmse_anom",
+    # "rmse_anom",
     # "nrmse_anom",
     # "r2_anom",
-    "acc",
+    # "acc",
     # "kendall_tau_anom",
     # "fc_anom_std",
     # "an_anom_std",
-    "std_ratio_anom",
+    # "std_ratio_anom",
 
     # Gradient metrics
     # "fc_anom_grad_mag",
@@ -329,8 +327,8 @@ METRICS = [
     # "ens_member_rmse_anom",
     # "mean_member_rmse_anom",
     # "spread_anom",
-    "spread_anom_skill_ratio",
-    "crps_anom",
+    # "spread_anom_skill_ratio",
+    # "crps_anom",
 
     # Event-based probabilistic metrics - anomaly terciles
     # "brier_anom_lower",
@@ -364,10 +362,10 @@ VARIABLES = [
 ]
 
 REGIONS = [
-    # "ConUS",
+    "ConUS",
     # "Europe",
     # "Pacific",
-    "World",
+    # "World",
     # None,
 ]
 
@@ -397,20 +395,23 @@ LON_RANGE = None
 # ==========================================================
 
 FILTERS = dict(
-    # net_name="ConvNeXtTransformerUNet",
     net_name="SmaAt_UNet",
-    # target_mode="analysis",
-    # input_realization_avg=False,
+    target_mode="residual",
     loss_name="GeoMaskedMSELoss",
     # train_start="2019-10-14",
     # train_subsamples=1000,
-    # seasonal_encoding=True,
-    # ensemble_encoding=True,
+    # train_subsamples=None,
     # normalization_input_mean="sample",
     # normalization_input_std="sample",
-    # separate_training_by_init_period=ClimPeriod.MONTH,
-    # extra_suffix_folder="",
+    normalization_input_mean="channel",
+    normalization_input_std="channel",
+    # normalization_target_mean="sample",
+    normalization_target_std="channel",
     # extra_input_variables=(),
+    # sample_target_mean="input",
+    # sample_target_std="input",
+    # extra_suffix_folder="",
+    # extra_suffix_folder="baseC64RR8_smaaunet",
 )
 
 def resolve_time_range(s, value: tuple[str, str] | str) -> tuple[str, str]:

@@ -39,7 +39,7 @@ from earthml.plots import (
     lead_label,
     plot_timeseries,
 )
-from locations import CITY_LOCATIONS, SEA_LOCATIONS
+from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS
 
 
 # ==========================================================
@@ -48,20 +48,11 @@ from locations import CITY_LOCATIONS, SEA_LOCATIONS
 
 # Seasonal
 EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
 
 # Weather
 # EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_encoding_short"
-# EXP_NAME = "weather_atmo_encoding"
-# EXP_NAME = "weather_atmo_seed"
-# EXP_NAME = "weather_atmo_normalization"
-# EXP_NAME = "weather_atmo_variables"
-# EXP_NAME = "weather_atmo_normalization_ablation"
-# EXP_NAME = "weather_atmo_sample_independent"
-# EXP_NAME = "weather_atmo_one_year_test"
-# EXP_NAME = "weather_atmo_ablation_fixed_val"
-# EXP_NAME = "weather_atmo_short_zero_vs_replicate_padding"
+# EXP_NAME = "weather_atmo_target"
+# EXP_NAME = "weather_atmo_architecture"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
@@ -89,8 +80,8 @@ PLOT_IMPROVEMENT_TIMESERIES = True
 # Global flag
 # ==========================================================
 
-INTERPOLATE = True # seasonal
-# INTERPOLATE = False # weather
+# INTERPOLATE = True # seasonal
+INTERPOLATE = False # weather
 
 BUILD_ANALYSIS = True
 
@@ -136,7 +127,7 @@ TIMESERIES_MEAN_LINE = True
 TITLE_SIZE = 30
 LABEL_SIZE = 30
 TICK_SIZE = 25
-FIGSIZE = (20, 12)
+FIGSIZE = (20, 10)
 DPI = 300
 
 MODEL_COLORS = {
@@ -206,12 +197,12 @@ EXTREMA_PERIODS: tuple[
 EXTREMA_N_MIN = 5
 EXTREMA_N_MAX = 20
 
-EXTREMA_MIN_RANKS = None
-EXTREMA_MAX_RANKS = None
-# EXTREMA_MIN_RANKS = (5,)
-# EXTREMA_MAX_RANKS = (4,)
+# EXTREMA_MIN_RANKS = None
+# EXTREMA_MAX_RANKS = None
+EXTREMA_MIN_RANKS = (4,)
+EXTREMA_MAX_RANKS = (14,)
 
-EXTREMA_ANNOTATE = False
+EXTREMA_ANNOTATE = True
 EXTREMA_PRINT = True
 
 # ==========================================================
@@ -229,6 +220,10 @@ ANNOTATE_TIMES: tuple[str, ...] = (
 
 CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW = None
+# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
+# CLIM_ROLLING_WINDOW = 31
+# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR
+# CLIM_ROLLING_WINDOW = None
 
 PERIOD_REFERENCE: Literal["init", "valid"] = "init"
 
@@ -264,7 +259,6 @@ LEADTIME_UNITS = LeadtimeUnit.MONTHS
 LEADTIME_AGG_MODE: LeadtimeAgg = "single"
 
 LEADTIMES = None # use all experiment leadtimes
-# LEADTIMES = [72]
 # LEADTIMES = [24, 48, 72]
 
 # ==========================================================
@@ -275,9 +269,9 @@ METRICS = [
     # ------------------------------------------------------
     # Deterministic absolute fields
     # ------------------------------------------------------
-    "bias",
+    # "bias",
     "rmse",
-    "scc",
+    # "scc",
     # "mae",
     # "mse",
     # "nrmse",
@@ -390,20 +384,23 @@ REGIONS = [
 ]
 
 FILTERS = dict(
-    # net_name="SmaAt_UNet",
-    # target_mode="residual",
+    net_name="SmaAt_UNet",
+    target_mode="residual",
     loss_name="GeoMaskedMSELoss",
     # train_start="2019-10-14",
     # train_subsamples=1000,
     # train_subsamples=None,
     # normalization_input_mean="sample",
     # normalization_input_std="sample",
+    # normalization_input_mean="channel",
+    # normalization_input_std="channel",
     # normalization_target_mean="sample",
     # normalization_target_std="sample",
     # extra_input_variables=(),
     # sample_target_mean="input",
     # sample_target_std="input",
     # extra_suffix_folder="",
+    # extra_suffix_folder="baseC64RR8_smaaunet",
 )
 
 # ==========================================================

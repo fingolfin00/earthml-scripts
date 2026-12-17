@@ -147,11 +147,11 @@ def make_settings(var: str, region_name: str, region_location: dict | None) -> S
         leadtime_unit=LeadtimeUnit.HOURS,
         leadtimes=[
             12,
-            # 24,
-            # 36,
-            # 48,
-            # 60,
-            # 72,
+            24,
+            36,
+            48,
+            60,
+            72,
         ],
         seasonal_window_size=1,
 

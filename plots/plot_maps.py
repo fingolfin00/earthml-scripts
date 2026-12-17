@@ -45,18 +45,11 @@ class ColorScale(TypedDict):
 
 # Seasonal
 EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
 
 # Weather
 # EXP_NAME = "weather_atmo"
+# EXP_NAME = "weather_atmo_target"
 # EXP_NAME = "weather_atmo_architecture"
-# EXP_NAME = "weather_atmo_encoding"
-# EXP_NAME = "weather_atmo_normalization"
-# EXP_NAME = "weather_atmo_variables"
-# EXP_NAME = "weather_atmo_normalization_ablation"
-# EXP_NAME = "weather_atmo_sample_independent"
-# EXP_NAME = "weather_atmo_orography"
-# EXP_NAME = "weather_atmo_one_year_test"
 
 EXPERIMENTS_ROOT = Path(
     f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
@@ -152,30 +145,36 @@ VARIABLES = [
 ]
 
 REGIONS = [
-    # "ConUS",
+    "ConUS",
     # "Europe",
     # "Pacific",
-    "World",
+    # "World",
     # None,
 ]
 
 FILTERS = dict(
     net_name="SmaAt_UNet",
-    # target_mode="analysis",
+    target_mode="residual",
     loss_name="GeoMaskedMSELoss",
-    # train_subsamples=264,
+    # train_start="2019-10-14",
+    # train_subsamples=1000,
+    # train_subsamples=None,
     # normalization_input_mean="sample",
     # normalization_input_std="sample",
-    # normalization_target_mean=0,
-    # normalization_target_std="channel",
+    normalization_input_mean="channel",
+    normalization_input_std="channel",
+    # normalization_target_mean="sample",
+    normalization_target_std="channel",
     # extra_input_variables=(),
-    # extra_suffix_folder="depth5_baseC64RR16_KS5_smaaunet",
+    # sample_target_mean="input",
+    # sample_target_std="input",
+    # extra_suffix_folder="",
     # extra_suffix_folder="baseC64RR8_smaaunet",
 )
 
-# LEADTIMES: list[int] | None = [72]
+LEADTIMES: list[int] | None = [36]
 # LEADTIMES: list[int] | None = [6]
-LEADTIMES: list[int] | None = None # all experiment leadtimes
+# LEADTIMES: list[int] | None = None # all experiment leadtimes
 
 # ----------------------------------------------------------
 # Time selection
@@ -191,7 +190,10 @@ INFERENCE_PERIOD: TimeRangeSplit | tuple[str, str] | None = None
 
 # Initialization times to plot. None -> all times in the selected split
 WANTED_TIMES: list[str] | None = [
-    "2023-04-01T00:00:00",
+    "2025-04-08T12:00:00", # B12 residual 36h sample norm
+    "2025-02-03T12:00:00", # B14 residual 36h sample norm
+    "2025-03-30T12:00:00", # W3  residual 36h sample norm
+    "2025-02-12T12:00:00", # W4  residual 36h sample norm
 ]
 # WANTED_TIMES: list[str] | None = None
 

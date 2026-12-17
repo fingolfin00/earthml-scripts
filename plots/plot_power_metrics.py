@@ -52,9 +52,13 @@ def main() -> None:
     # Paths
     # ==========================================================
 
+    # Seasonal
+    exp_name = "experiments"
+
+    # Weather
     # exp_name = "weather_atmo"
-    exp_name = "weather_atmo_ablation_fixed_val"
-    # exp_name = "weather_atmo_short_zero_vs_replicate_padding"
+    # exp_name = "weather_atmo_target"
+    # exp_name = "weather_atmo_architecture"
 
     experiments_root = Path(
         "/Users/jacopodallaglio/ML/training/seasonal/experiments"
@@ -117,7 +121,8 @@ def main() -> None:
     # Lead-time aggregation
     # ==========================================================
 
-    leadtime_units = LeadtimeUnit.HOURS
+    leadtime_units = LeadtimeUnit.MONTHS
+    # leadtime_units = LeadtimeUnit.HOURS
 
     leadtime_agg_mode: LeadtimeAgg = "single"
 
@@ -226,7 +231,7 @@ def main() -> None:
         net_name="SmaAt_UNet",
         target_mode="analysis",
         loss_name="GeoMaskedMSELoss",
-        train_start="2019-10-14",
+        # train_start="2019-10-14",
         # train_subsamples=1000,
     )
 
