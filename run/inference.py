@@ -58,9 +58,11 @@ from earthml.experiments.execution import configure_runtime
 from earthml.experiments.concurrency import configuration_scope
 from earthml.experiments.artifacts import normalized_prediction_store
 
-# Scientific configuration
-from configs.seasonal import make_config
-# from configs.weather import make_config
+# Experiment campaigns
+from campaigns.seasonal_baseline import make_config
+# from campaigns.seasonal_ablations import make_config
+# from campaigns.weather_baseline import make_config
+# from campaigns.weather_ablations import make_config
 
 # Machine configuration
 from machines.macstudio import MACHINE

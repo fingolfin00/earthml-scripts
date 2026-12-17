@@ -17,9 +17,11 @@ from earthml.logging import (
     link_job_log,
 )
 
-# Scientific configuration
-from configs.seasonal import make_config
-# from configs.weather import make_config
+# Experiment campaigns
+from campaigns.seasonal_baseline import make_config
+# from campaigns.seasonal_ablation import make_config
+# from campaigns.weather_baseline import make_config
+# from campaigns.weather_ablation import make_config
 
 # Machine configuration
 from machines.macstudio import MACHINE
