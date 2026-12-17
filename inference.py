@@ -50,7 +50,9 @@ from earthml.experiments import (
     ExperimentArtifacts,
 )
 
+from earthml.base.settings import CONFIG_COMPARE_IGNORE
 from earthml.experiments.execution import configure_runtime
+from earthml.experiments.concurrency import configuration_scope
 from earthml.experiments.artifacts import normalized_prediction_store
 
 from configs.seasonal import CONFIG
@@ -1264,6 +1266,7 @@ def main() -> None:
         logger,
         log_dir,
         name="inference_application",
+        cumulative=False,
         capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
@@ -1280,8 +1283,12 @@ def main() -> None:
                     raise FileNotFoundError(f"Training config missing: {expected.config_path}")
                 saved = Settings.from_json(expected.config_path)
 
-                if saved.config_hash != expected.config_hash:
-                    raise RuntimeError(f"Saved configuration differs from CONFIG: {expected.config_path}")
+                differences = expected.config_differences(saved, ignore=CONFIG_COMPARE_IGNORE)
+                if differences:
+                    raise RuntimeError(
+                        f"Saved configuration differs from CONFIG: "
+                        f"{expected.config_path}: {differences}"
+                    )
 
                 settings.append(saved)
         else:
@@ -1312,10 +1319,12 @@ def main() -> None:
                     logger,
                     s.exp_dir / "logs",
                     name="custom_inference",
+                    cumulative=False,
                     capture_streams=True,
                     external_loggers=LOG_EXTERNAL_LOGGERS,
                 ):
-                    infer_setting(s, options=CUSTOM_INFERENCE)
+                    with configuration_scope(s, exclusive=True):
+                        infer_setting(s, options=CUSTOM_INFERENCE)
         else:
             raise ValueError(f"Unsupported INFERENCE_MODE={INFERENCE_MODE!r}")
 

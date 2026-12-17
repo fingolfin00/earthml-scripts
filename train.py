@@ -45,6 +45,7 @@ def main() -> None:
         logger,
         application_log_dir,
         name="application",
+        cumulative=False,
         capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
