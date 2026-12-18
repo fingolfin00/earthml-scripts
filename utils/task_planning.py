@@ -75,3 +75,40 @@ def report_task_groups(
             flush=True,
         )
         print(f"MLBC_SIGNATURE\t{assignments}\t{tasks}", flush=True)
+
+def report_selected_group(
+    logger,
+    root: Path,
+    group,
+    total_groups: int,
+    parallel_by: tuple[ParallelDimension, ...],
+    *,
+    machine: MachineProfile,
+) -> None:
+    """Report only the tasks assigned to this execution."""
+
+    logger.info("Machine profile: %s", machine.name)
+    logger.info("Campaign: %s", root.name)
+    logger.info("Parallel dimensions: %s", parallel_by)
+
+    logger.info(
+        "Selected group %d/%d: %s (%d tasks)",
+        group.index,
+        total_groups,
+        group.key,
+        len(group.tasks),
+    )
+
+    for s, task_keys in group.iter_configurations():
+        logger.info(
+            "Configuration: %s (%d tasks)",
+            s.output_name,
+            len(task_keys),
+        )
+
+        for name, member in sorted(task_keys, key=repr):
+            logger.debug(
+                "  Task: %s | member=%s",
+                name,
+                member,
+            )
