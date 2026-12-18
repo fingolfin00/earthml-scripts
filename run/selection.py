@@ -124,10 +124,15 @@ def make_config(
 # Campaign selection
 # ==========================================================
 
-def get_selection() -> tuple[Path, list[Settings]]:
+def get_selection(
+    *,
+    verbose: bool = False,
+) -> tuple[Path, list[Settings]]:
+
     config = make_config(MACHINE, config=CONFIG)
 
-    settings = list(config.iter_settings())
+    settings = list(config.iter_settings(verbose=verbose))
+
     if not settings:
         raise RuntimeError(f"No experiments generated for {config.root}")
 
