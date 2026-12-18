@@ -6,9 +6,15 @@ from earthml import (
     ClimPeriod,
     ParallelDimension,
 )
+
 from earthml.experiments import (
     ExecutionSettings,
     InferenceSettings,
+)
+
+from earthml.logging import (
+    LoggingMode,
+    DiagnosticSelection,
 )
 
 # =================================
@@ -24,7 +30,6 @@ TRAIN_SETTINGS = ExecutionSettings(
     channels_last=False,
     profiling_mode="off",
     log_every_n_steps=1,
-    debug_month_sampler=False,
 )
 
 TEST_SETTINGS = InferenceSettings(
@@ -212,6 +217,17 @@ EXTRA_CONFIGURATIONS = {
     #     orography_encoding=True,
     # ),
 }
+
+# =================================
+# Logging
+# =================================
+
+LOGGING_MODE: LoggingMode = "auto"
+
+DIAGNOSTICS: DiagnosticSelection = (
+    # "normalization",
+    # "month_sampler",
+)
 
 # =================================
 # Experiment Settings

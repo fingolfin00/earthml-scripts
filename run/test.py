@@ -38,9 +38,12 @@ from utils.task_planning import report_task_groups
 # =====================
 
 def main() -> None:
-    logger = configure_logging()
-
     list_groups = os.environ.get("MLBC_LIST_TASK_GROUPS") == "1"
+
+    logger = configure_logging(
+        mode="batch" if list_groups else CONFIG.LOGGING_MODE,
+        diagnostics=() if list_groups else CONFIG.DIAGNOSTICS,
+    )
 
     root, candidates = get_selection()
     log_dir = root / "logs"
