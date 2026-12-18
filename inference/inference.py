@@ -40,6 +40,7 @@ from earthml.logging import (
     get_logger,
     logging_scope,
     get_execution_id,
+    interactive_logging,
 )
 
 from earthml.experiments import (
@@ -1129,9 +1130,13 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
             devices=1,
             precision=s.trainer_precision,
             deterministic=options.deterministic,
-            benchmark=options.cudnn_benchmark and not options.deterministic,
+            benchmark=(
+                options.cudnn_benchmark
+                and not options.deterministic
+            ),
             logger=False,
             enable_checkpointing=False,
+            enable_progress_bar=interactive_logging(),
         )
 
         lead_output = (
