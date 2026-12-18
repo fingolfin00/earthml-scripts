@@ -6,14 +6,45 @@ from earthml import (
     ClimPeriod,
     ParallelDimension,
 )
+from earthml.experiments import (
+    ExecutionSettings,
+    InferenceSettings,
+)
 
 # =================================
 # Experiment settings
 # =================================
 
-DEFAULT_MODELS = ("forecast", "analysis")
-VARIABLE_MODELS = {}
+# EXPERIMENT_NAME = "weather_atmo"
+# EXPERIMENT_NAME = "weather_atmo_debug"
+# EXPERIMENT_NAME = "weather_atmo_ablation_samples"
+# EXPERIMENT_NAME = "weather_atmo_architecture"
+EXPERIMENT_NAME = "weather_atmo_encoding_small_net"
+# EXPERIMENT_NAME = "weather_atmo_encoding"
+# EXPERIMENT_NAME = "weather_atmo_target"
 
+TRAIN_SETTINGS = ExecutionSettings(
+    force_retrain=False,
+    dry_run=False,
+    deterministic=False,
+    channels_last=False,
+    profiling_mode="off",
+    log_every_n_steps=1,
+    debug_month_sampler=False,
+)
+
+TEST_SETTINGS = InferenceSettings(
+    weights="best",
+    force_inference=False,
+    save_normalized_fields=False,
+    deterministic=False,
+    cudnn_benchmark=False,
+    channels_last=False,
+    log_monthly=False,
+)
+
+# Train and test parallelization settings
+# Empty: sequential execution
 PARALLEL_BY: tuple[ParallelDimension, ...] = (
     # "configuration",
     # "variable",
@@ -24,13 +55,10 @@ PARALLEL_BY: tuple[ParallelDimension, ...] = (
     # "neural_member",
 )
 
-# EXPERIMENT_NAME = "weather_atmo"
-# EXPERIMENT_NAME = "weather_atmo_debug"
-# EXPERIMENT_NAME = "weather_atmo_ablation_samples"
-# EXPERIMENT_NAME = "weather_atmo_architecture"
-EXPERIMENT_NAME = "weather_atmo_encoding_small_net"
-# EXPERIMENT_NAME = "weather_atmo_encoding"
-# EXPERIMENT_NAME = "weather_atmo_target"
+# Consolidation requires complete configurations
+CONSOLIDATE_PARALLEL_BY: tuple[ParallelDimension, ...] = (
+    "configuration",
+)
 
 REGIONS = {
     "ConUS": {
@@ -186,8 +214,11 @@ EXTRA_CONFIGURATIONS = {
 }
 
 # =================================
-# Settings
+# Experiment Settings
 # =================================
+
+DEFAULT_MODELS = ("forecast", "analysis")
+VARIABLE_MODELS = {}
 
 SETTINGS = Settings(
     extra_suffix_folder="",

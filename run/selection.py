@@ -24,7 +24,6 @@ from machines.profile import ExperimentPaths, MachineProfile
 # ==========================================================
 
 EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "weather"
-
 MACHINE_NAME: Literal["juno", "macstudio"] = "juno"
 
 # ==========================================================
@@ -34,7 +33,16 @@ MACHINE_NAME: Literal["juno", "macstudio"] = "juno"
 CONFIG = import_module(f"experiments.{EXPERIMENT_TYPE}")
 MACHINE: MachineProfile = import_module(f"machines.{MACHINE_NAME}").MACHINE
 
-PARALLEL_BY = CONFIG.PARALLEL_BY
+TRAIN_SETTINGS = replace(
+    CONFIG.TRAIN_SETTINGS,
+    torch_workers=MACHINE.torch_workers,
+    cudnn_benchmark=MACHINE.cudnn_benchmark,
+)
+
+TEST_SETTINGS = replace(
+    CONFIG.TEST_SETTINGS,
+    torch_workers=MACHINE.torch_workers,
+)
 
 # ==========================================================
 # Factories

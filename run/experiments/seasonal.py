@@ -1,31 +1,58 @@
 from typing import Literal
 
-from earthml import Settings, LeadtimeUnit, ClimPeriod, ParallelDimension
+from earthml import (
+    Settings,
+    LeadtimeUnit,
+    ClimPeriod,
+    ParallelDimension,
+)
+from earthml.experiments import (
+    ExecutionSettings,
+    InferenceSettings,
+)
 
 # =================================
 # Experiment settings
 # =================================
 
-DEFAULT_MODELS = ("sps4_atmo", "era5")
+EXPERIMENT_NAME = "experiments"
 
-VARIABLE_MODELS = {
-    "mlotst": ("sps4_ocean", "oras5"),
-    "ssh": ("sps4_ocean", "oras5"),
-    "sss": ("sps4_ocean", "oras5"),
-    "t20d": ("sps4_ocean", "oras5"),
-}
+TRAIN_SETTINGS = ExecutionSettings(
+    force_retrain=False,
+    dry_run=False,
+    deterministic=False,
+    channels_last=False,
+    profiling_mode="off",
+    log_every_n_steps=1,
+    debug_month_sampler=False,
+)
 
+TEST_SETTINGS = InferenceSettings(
+    weights="best",
+    force_inference=False,
+    save_normalized_fields=False,
+    deterministic=False,
+    cudnn_benchmark=False,
+    channels_last=False,
+    log_monthly=False,
+)
+
+# Train and test parallelization settings
+# Empty: sequential execution
 PARALLEL_BY: tuple[ParallelDimension, ...] = (
     # "configuration",
     # "variable",
     # "region",
-    "leadtime",
+    # "leadtime",
     # "init_period",
     # "regional_subdivision",
     # "neural_member",
 )
 
-EXPERIMENT_NAME = "experiments"
+# Consolidation requires complete configurations
+CONSOLIDATE_PARALLEL_BY: tuple[ParallelDimension, ...] = (
+    # "configuration",
+)
 
 REGIONS = {
     # "ConUS": {
@@ -186,8 +213,16 @@ EXTRA_CONFIGURATIONS = {
 }
 
 # =================================
-# Settings
+# Experiment Settings
 # =================================
+
+DEFAULT_MODELS = ("sps4_atmo", "era5")
+VARIABLE_MODELS = {
+    "mlotst": ("sps4_ocean", "oras5"),
+    "ssh": ("sps4_ocean", "oras5"),
+    "sss": ("sps4_ocean", "oras5"),
+    "t20d": ("sps4_ocean", "oras5"),
+}
 
 SETTINGS = Settings(
     extra_suffix_folder="",

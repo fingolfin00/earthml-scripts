@@ -5,7 +5,6 @@ from contextlib import nullcontext
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 from earthml import (
-    ExecutionSettings,
     experiment_task_groups,
     select_task_group,
     LOG_EXTERNAL_LOGGERS,
@@ -20,36 +19,24 @@ from earthml.logging import (
 )
 
 from selection import (
+    CONFIG,
     MACHINE,
-    PARALLEL_BY,
+    TRAIN_SETTINGS,
     get_selection,
 )
 
 from machines.profile import match_saved_settings
 from utils.task_planning import report_task_groups
 
-# ==========================================================
-# Training configuration
-# ==========================================================
-
-EXECUTION = ExecutionSettings(
-    torch_workers=MACHINE.torch_workers,
-    force_retrain=False,
-    dry_run=False,
-    deterministic=False,
-    cudnn_benchmark=MACHINE.cudnn_benchmark,
-    channels_last=False,
-    profiling_mode="off",
-    log_every_n_steps=1,
-    debug_month_sampler=False,
-)
-
+# =====================
+# Main
+# =====================
 
 def main() -> None:
     logger = configure_logging()
 
     list_groups = os.environ.get("MLBC_LIST_TASK_GROUPS") == "1"
-    planning_only = list_groups or EXECUTION.dry_run
+    planning_only = list_groups or TRAIN_SETTINGS.dry_run
 
     root, candidates = get_selection()
     application_log_dir = root / "logs"
@@ -78,7 +65,7 @@ def main() -> None:
 
         groups = experiment_task_groups(
             candidates,
-            PARALLEL_BY,
+            CONFIG.PARALLEL_BY,
         )
 
         if list_groups:
@@ -86,7 +73,7 @@ def main() -> None:
                 logger,
                 root,
                 groups,
-                PARALLEL_BY,
+                CONFIG.PARALLEL_BY,
                 machine=MACHINE,
             )
             return
@@ -112,7 +99,7 @@ def main() -> None:
 
             train(
                 s,
-                execution=EXECUTION,
+                execution=TRAIN_SETTINGS,
                 task_keys=task_keys,
             )
 
