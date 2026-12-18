@@ -21,7 +21,10 @@ from selection import (
 )
 
 from machines.profile import match_saved_settings
-from utils.task_planning import report_task_groups
+from utils.task_planning import (
+    report_task_groups,
+    report_selected_group,
+)
 
 # ==========================================================
 # Environment variables
@@ -43,7 +46,10 @@ def main() -> None:
         diagnostics=() if list_groups else CONFIG.DIAGNOSTICS,
     )
 
-    root, candidates = get_selection()
+    root, candidates = get_selection(
+        verbose=list_groups,
+    )
+
     log_dir = root / "logs"
 
     if set(CONFIG.CONSOLIDATE_PARALLEL_BY) - {"configuration", "variable", "region"}:
@@ -65,7 +71,6 @@ def main() -> None:
 
     with scope:
         if not list_groups:
-            logger.info("Machine profile: %s", MACHINE.name)
             logger.info("Execution: %s", get_execution_id())
 
         groups = experiment_task_groups(
@@ -90,12 +95,13 @@ def main() -> None:
             int(raw_index) if raw_index is not None else None,
         )
 
-        logger.info(
-            "Selected group %d/%d: %s (%d tasks)",
-            group.index,
+        report_selected_group(
+            logger,
+            root,
+            group,
             len(groups),
-            group.key,
-            len(group.tasks),
+            CONFIG.CONSOLIDATE_PARALLEL_BY
+            machine=MACHINE,
         )
 
         for s, _ in group.iter_configurations():

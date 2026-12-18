@@ -24,7 +24,10 @@ from selection import (
 )
 
 from machines.profile import match_saved_settings
-from utils.task_planning import report_task_groups
+from utils.task_planning import (
+    report_task_groups,
+    report_selected_group,
+)
 
 # ==========================================================
 # Environment variables
@@ -48,7 +51,10 @@ def main() -> None:
 
     planning_only = list_groups or TRAIN_SETTINGS.dry_run
 
-    root, candidates = get_selection()
+    root, candidates = get_selection(
+        verbose=list_groups,
+    )
+
     application_log_dir = root / "logs"
 
     scope = (
@@ -64,7 +70,6 @@ def main() -> None:
 
     with scope:
         if not planning_only:
-            logger.info("Machine profile: %s", MACHINE.name)
             logger.info("Execution: %s", get_execution_id())
 
         groups = experiment_task_groups(
@@ -89,12 +94,13 @@ def main() -> None:
             int(raw_index) if raw_index is not None else None,
         )
 
-        logger.info(
-            "Selected group %d/%d: %s (%d tasks)",
-            group.index,
+        report_selected_group(
+            logger,
+            root,
+            group,
             len(groups),
-            group.key,
-            len(group.tasks),
+            CONFIG.PARALLEL_BY,
+            machine=MACHINE,
         )
 
         for s, task_keys in group.iter_configurations():
