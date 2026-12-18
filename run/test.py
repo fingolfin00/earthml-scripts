@@ -25,6 +25,14 @@ from selection import (
 from machines.profile import match_saved_settings
 from utils.task_planning import report_task_groups
 
+# ==========================================================
+# Environment variables
+# ==========================================================
+
+# MLBC_TASK_GROUP       One-based task group index (optional)
+# MLBC_LIST_TASK_GROUPS Set to 1 to report the task plan without execution
+# MLBC_SUBMIT_PLAN      Set to 1 to include machine-readable plan signatures
+
 # =====================
 # Main
 # =====================
