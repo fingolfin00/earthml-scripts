@@ -20,6 +20,7 @@ from selection import (
     CONFIG,
     MACHINE,
     TRAIN_SETTINGS,
+    TEST_SETTINGS,
     get_selection,
 )
 
@@ -36,6 +37,7 @@ from utils.task_planning import (
 # MLBC_TASK_GROUP       One-based task group index (optional)
 # MLBC_LIST_TASK_GROUPS Set to 1 to report the task plan without execution
 # MLBC_SUBMIT_PLAN      Set to 1 to include machine-readable plan signatures
+# MLBC_WORKFLOW         Workflow mode used during submission planning
 
 # =====================
 # Main
@@ -84,6 +86,9 @@ def main() -> None:
                 groups,
                 CONFIG.PARALLEL_BY,
                 machine=MACHINE,
+                stage="train",
+                execution=TRAIN_SETTINGS,
+                options=TEST_SETTINGS,
             )
             return
 
