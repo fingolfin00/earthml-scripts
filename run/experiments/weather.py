@@ -37,6 +37,7 @@ TEST_SETTINGS = InferenceSettings(
     weights="best",
     force_inference=False,
     save_normalized_fields=False,
+    remove_intermediate_predictions=True,
     deterministic=False,
     cudnn_benchmark=False,
     channels_last=False,
