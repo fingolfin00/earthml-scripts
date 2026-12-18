@@ -1528,7 +1528,7 @@ def plot_attention_comparison(
         )
 
         ax.plot(
-            idx
+            idx,
             cb,
             linewidth=1,
             label="Sample B",
