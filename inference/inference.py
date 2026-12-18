@@ -40,7 +40,6 @@ from earthml.logging import (
     get_logger,
     logging_scope,
     get_execution_id,
-    link_job_log,
 )
 
 from earthml.experiments import (
@@ -1264,18 +1263,12 @@ def main() -> None:
         logger,
         log_dir,
         name="inference_application",
-        cumulative=False,
-        capture_streams=True,
         external_loggers=LOG_EXTERNAL_LOGGERS,
     ):
         logger.info("Machine profile: %s", MACHINE.name)
         logger.info("Execution: %s", get_execution_id())
         logger.info("Campaign: %s", root.name)
         logger.info("Time range: %s", TIME_RANGE)
-
-        job_log = link_job_log(log_dir)
-        if job_log is not None:
-            logger.info("Job log: %s", job_log)
 
         logger.print(
             f"Found {len(settings)} matching experiment(s)."
@@ -1286,8 +1279,6 @@ def main() -> None:
                 logger,
                 s.exp_dir / "logs",
                 name="custom_inference",
-                cumulative=False,
-                capture_streams=True,
                 external_loggers=LOG_EXTERNAL_LOGGERS,
             ):
                 with configuration_scope(

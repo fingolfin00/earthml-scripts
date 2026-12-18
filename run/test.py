@@ -7,9 +7,7 @@ from earthml.logging import (
     configure_logging,
     logging_scope,
     get_execution_id,
-    link_job_log,
 )
-
 from earthml.experiments import (
     LOG_EXTERNAL_LOGGERS,
     infer_standard_setting,
@@ -46,8 +44,6 @@ def main() -> None:
             logger,
             log_dir,
             name="test_application",
-            cumulative=False,
-            capture_streams=True,
             external_loggers=LOG_EXTERNAL_LOGGERS,
         )
     )
@@ -56,10 +52,6 @@ def main() -> None:
         if not list_groups:
             logger.info("Machine profile: %s", MACHINE.name)
             logger.info("Execution: %s", get_execution_id())
-
-            job_log = link_job_log(log_dir)
-            if job_log is not None:
-                logger.info("Job log: %s", job_log)
 
         groups = experiment_task_groups(
             candidates,
