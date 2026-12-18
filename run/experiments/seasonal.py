@@ -1,271 +1,433 @@
-from earthml import Settings, LeadtimeUnit, ClimPeriod
-from machines.profile import ExperimentPaths
+from typing import Literal
 
+from earthml import Settings, LeadtimeUnit, ClimPeriod, ParallelDimension
 
-def make_settings(
-    var: str,
-    region_name: str,
-    region_location: dict | None,
-    *,
-    paths: ExperimentPaths,
-) -> Settings:
-    if var in {"mlotst", "ssh", "sss", "t20d"}:
-        var_type_fc = "ocean"
-        reanalysis_model = "oras5"
-    else:
-        var_type_fc = "atmo"
-        reanalysis_model = "era5"
+# =================================
+# Experiment settings
+# =================================
 
-    return Settings(
-        **paths.settings_kwargs(),
+DEFAULT_MODELS = ("sps4_atmo", "era5")
 
-        extra_suffix_folder="",
+VARIABLE_MODELS = {
+    "mlotst": ("sps4_ocean", "oras5"),
+    "ssh": ("sps4_ocean", "oras5"),
+    "sss": ("sps4_ocean", "oras5"),
+    "t20d": ("sps4_ocean", "oras5"),
+}
 
-        var_file_fc=var,
-        var_file_an=var,
-        var_fc=var,
-        var_an=var,
+PARALLEL_BY: tuple[ParallelDimension, ...] = (
+    # "configuration",
+    # "variable",
+    # "region",
+    "leadtime",
+    # "init_period",
+    # "regional_subdivision",
+    # "neural_member",
+)
 
-        model_fc=f"sps4_{var_type_fc}",
-        model_an=reanalysis_model,
+EXPERIMENT_NAME = "experiments"
 
-        lead_period_offset=-1,
+REGIONS = {
+    # "ConUS": {
+    #     "lon": (-130, -60),
+    #     "lat": (50, 25),
+    # },
+    # "Europe": { # too large
+    #     "lon": (-30, 60),
+    #     "lat": (80, 30),
+    # },
+    # "Europe": {
+    #     "lon": (-15, 40),
+    #     "lat": (72.5, 30),
+    # },
+    # "Pacific": {
+    #     "lon": (-200, -120),
+    #     "lat": (30, -30),
+    # },
+    "World": None,
+}
 
-        leadtime_unit=LeadtimeUnit.MONTHS,
-        leadtimes=[
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-        ],
-        seasonal_window_size=3,
-        # seasonal_window_size=1,
+VARIABLES = [
+    # Atmo
+    # "mslp",
+    "t2m",
+    # "d2m",
+    # "u10",
+    # "v10",
+    # "sst",
+    # "tprate",
+    # Ocean
+    # "mlotst",
+    # "ssh",
+    # "sss",
+    # "t20d",
+]
 
-        # SPS4 experiment
-        train_start="1993-01-01",
-        # train_end="2020-12-01",
-        train_end="2014-12-01",
-        val_start="2015-01-01",
-        val_end="2020-12-01",
-        test_start="2021-01-01",
-        test_end="2024-12-01",
-        train_subsamples=None,
-        val_subsamples=None,
+# ---------------------------------
+# Ablation
+# ---------------------------------
 
-        # separate_training_by_init_period=ClimPeriod.MONTH,
-        separate_training_by_init_period=None,
+# EXPERIMENT_NAME = "seasonal_atmo_ablation_samples"
+# EXPERIMENT_NAME = "seasonal_atmo_architecture"
+# EXPERIMENT_NAME = "seasonal_atmo_encoding"
+# EXPERIMENT_NAME = "seasonal_atmo_target"
 
-        regional_training=False,
-        regional_training_lat_size=60.0,
-        regional_training_lon_size=30.0,
-        region_name=region_name,
-        region=region_location,
+ABLATION_MODE: Literal[
+    "ofat", # one factor at a time
+    "grid", # all combinations
+] = "ofat"
 
-        clim_period=ClimPeriod.MONTH,
+ABLATIONS = {
+    # "train_subsamples": [
+    #     264,
+    #     500,
+    #     1000,
+    #     1200,
+    #     1250,
+    #     1300,
+    #     1500,
+    #     2000,
+    # ],
+    # "sample_target_std": [
+    #     "target",
+    # ],
+    # "init_learning_rate": [
+    #     1e-4,
+    #     3e-4,
+    #     1e-3,
+    # ],
+    # "smaatunet_kwargs.base_channels": [
+    #     32,
+    #     128,
+    # ],
+    # "smaatunet_kwargs.depth": [
+    #     3,
+    #     # 7,
+    # ],
+    # "smaatunet_kwargs.kernels_per_layer": [
+    #     1,
+    #     3,
+    # ],
+    # "smaatunet_kwargs.conv_kernel_size": [
+    #     3,
+    #     7,
+    # ],
+    # "smaatunet_kwargs.use_cbam": [
+    #     False,
+    # ],
+    # "smaatunet_kwargs.use_unet_skip_connections": [
+    #     False,
+    # ],
+    # "seed": [
+    #     41,
+    #     42,
+    #     43,
+    #     44,
+    # ],
+    # "target_mode": [
+    #     "analysis",
+    #     "residual",
+    #     "residual_realization",
+    #     "anomaly",
+    #     "anomaly_residual",
+    #     "anomaly_residual_realization",
+    # ],
+    # "climatology_encoding": [
+    #     True,
+    # ],
+    # "climatology_error_encoding": [
+    #     True,
+    # ],
+    # "temporal_evolution_encoding": [
+    #     (-1,),
+    #     (-2, -1),
+    # ],
+    # "extra_input_variables": [
+    #     ("mslp",),
+    #     ("u10", "v10"),
+    #     ("tprate",),
+    #     ("d2m",),
+    #     ("sst",),
+    #     ("mslp", "u10", "v10", "tprate", "d2m", "sst"),
+    # ],
+    # "seasonal_encoding": [
+    #     True,
+    # ],
+    # "ensemble_encoding": [
+    #     True,
+    # ],
+    # "spatial_encoding": [
+    #     True,
+    # ],
+    # "orography_encoding": [
+    #     True,
+    # ],
+}
 
-        target_mode="analysis",
+# ---------------------------------
+# Extra ablation experiments
+# ---------------------------------
 
-        # seed=(41, 42),
-        # neural_repeats=2,
-        seed=42,
-        neural_repeats=1,
+EXTRA_CONFIGURATIONS = {
+    # "climatology_both": dict(
+    #     climatology_encoding=True,
+    #     climatology_error_encoding=True,
+    # ),
+    # "all_encodings": dict(
+    #     climatology_encoding=True,
+    #     climatology_error_encoding=True,
+    #     temporal_evolution_encoding=(-2, -1),
+    #     extra_input_variables=("mslp", "u10", "v10", "tprate", "d2m", "sst"),
+    #     seasonal_encoding=True,
+    #     ensemble_encoding=True,
+    #     spatial_encoding=True,
+    #     orography_encoding=True,
+    # ),
+}
 
-        channel_representation="variable",
-        # output_realizations="ensemble",
-        output_realizations="deterministic",
+# =================================
+# Settings
+# =================================
 
-        split_strategy="explicit",
-        shuffle_train_batch=True,
+SETTINGS = Settings(
+    extra_suffix_folder="",
 
-        normalization="full",
+    lead_period_offset=-1,
+    leadtime_unit=LeadtimeUnit.MONTHS,
+    leadtimes=[
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+    ],
+    seasonal_window_size=3,
+    # seasonal_window_size=1,
 
-        normalization_input_mean="channel",
-        normalization_input_std="channel",
-        normalization_target_mean="channel",
-        # normalization_target_mean=0, # residual
-        normalization_target_std="channel",
+    # SPS4 experiment
+    train_start="1993-01-01",
+    # train_end="2020-12-01",
+    train_end="2014-12-01",
+    val_start="2015-01-01",
+    val_end="2020-12-01",
+    test_start="2021-01-01",
+    test_end="2024-12-01",
+    train_subsamples=None,
+    val_subsamples=None,
 
-        sample_target_mean="input", # only for sample modes
-        sample_target_std="input", # only for sample modes
+    # separate_training_by_init_period=ClimPeriod.MONTH,
+    separate_training_by_init_period=None,
 
-        extra_input_variables=(
-          # "mslp",
-          # # "t2m",
-          # "u10",
-          # "v10",
-          # "tprate",
-          # "d2m",
-          # "sst",
-        ),
+    regional_training=False,
+    regional_training_lat_size=60.0,
+    regional_training_lon_size=30.0,
 
-        temporal_evolution_encoding=(
-            # -2,
-            # -1,
-        ),
-        seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
-        ensemble_encoding=False,
-        spatial_encoding=False,
-        orography_encoding=False,
+    clim_period=ClimPeriod.MONTH,
 
-        input_realization_avg=False, # pass esemble mean for input
+    target_mode="analysis",
 
-        # NN
-        net_name="SmaAt_UNet",
-        # smaatunet_kwargs=dict(
-        #     reduction_ratio=16,
-        #     depth=5,
-        #     kernels_per_layer=2,
-        #     conv_kernel_size=7,
-        #     cbam_kernel_size=7,
-        #     base_channels=64,
-        #     bilinear=True,
-        #     use_cbam=True,
-        #     use_unet_skip_connections=True,
-        #     # longitude_padding = "circular", # global (seasonal)
-        #     # longitude_padding="zero", # creates artifacts near the border
-        #     # longitude_padding = "replicate", # regional (weather)
-        # ),
+    # seed=(41, 42),
+    # neural_repeats=2,
+    seed=42,
+    neural_repeats=1,
 
-        # Small UNet for quick tests
-        smaatunet_kwargs=dict(
-            reduction_ratio=8,
-            depth=2,
-            kernels_per_layer=1,
-            conv_kernel_size=3,
-            cbam_kernel_size=7,
-            base_channels=16,
-            bilinear=True,
-            use_cbam=False,
-            use_unet_skip_connections=True,
-        ),
+    channel_representation="variable",
+    # output_realizations="ensemble",
+    output_realizations="deterministic",
 
-        # net_name="ConvNeXtTransformerUNet",
-        # convnext_kwargs=dict(
-        #     encoder_depths=(1, 1, 1),
-        #     decoder_depths=(1, 1),
-        #     dims=(8, 16, 32),
-        #     drop_path_rate=0.0,
-        #     layer_scale_init_value=1e-6,
-        #     stem_stride=1,
+    split_strategy="explicit",
+    shuffle_train_batch=True,
 
-        #     transformer_depth=0, # disable transform block
-        #     # transformer_depth=1, # enable depth 1 transform block
-        #     transformer_heads=8,
-        #     transformer_mlp_ratio=4.0,
-        #     transformer_dropout=0.0,
+    normalization="full",
 
-        #     refinement_depth=2,
+    normalization_input_mean="channel",
+    normalization_input_std="channel",
+    normalization_target_mean="channel",
+    # normalization_target_mean=0, # residual
+    normalization_target_std="channel",
 
-        #     # zero_init_output=True,
-        # ),
+    sample_target_mean="input", # only for sample modes
+    sample_target_std="input", # only for sample modes
 
-        # convnext_kwargs = dict(
-        #     encoder_depths=(2, 2, 3, 3),
-        #     decoder_depths=(2, 2, 2),
-        #     dims=(32, 64, 128, 256),
-        #     stem_stride=1,
+    extra_input_variables=(
+      # "mslp",
+      # # "t2m",
+      # "u10",
+      # "v10",
+      # "tprate",
+      # "d2m",
+      # "sst",
+    ),
 
-        #     drop_path_rate=0.1,
-        #     layer_scale_init_value=1e-6,
+    climatology_encoding=False,
+    climatology_error_encoding=False,
+    temporal_evolution_encoding=(
+        # -2,
+        # -1,
+    ),
+    seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
+    ensemble_encoding=False,
+    spatial_encoding=False,
+    orography_encoding=False,
 
-        #     transformer_depth=1,
-        #     transformer_heads=8,
-        #     transformer_mlp_ratio=4.0,
-        #     transformer_dropout=0.0,
+    input_realization_avg=False, # pass esemble mean for input
 
-        #     refinement_depth=2,
+    # NN
+    net_name="SmaAt_UNet",
+    # smaatunet_kwargs=dict(
+    #     reduction_ratio=16,
+    #     depth=5,
+    #     kernels_per_layer=2,
+    #     conv_kernel_size=7,
+    #     cbam_kernel_size=7,
+    #     base_channels=64,
+    #     bilinear=True,
+    #     use_cbam=True,
+    #     use_unet_skip_connections=True,
+    #     # longitude_padding = "circular", # global (seasonal)
+    #     # longitude_padding="zero", # creates artifacts near the border
+    #     # longitude_padding = "replicate", # regional (weather)
+    # ),
 
-        #     # zero_init_output=True,
-        # ),
+    # Small UNet for quick tests
+    smaatunet_kwargs=dict(
+        reduction_ratio=8,
+        depth=2,
+        kernels_per_layer=1,
+        conv_kernel_size=3,
+        cbam_kernel_size=7,
+        base_channels=16,
+        bilinear=True,
+        use_cbam=False,
+        use_unet_skip_connections=True,
+    ),
 
-        # Loss
-        # loss_name="MSELoss",
-        # loss_kwargs={},
+    # net_name="ConvNeXtTransformerUNet",
+    # convnext_kwargs=dict(
+    #     encoder_depths=(1, 1, 1),
+    #     decoder_depths=(1, 1),
+    #     dims=(8, 16, 32),
+    #     drop_path_rate=0.0,
+    #     layer_scale_init_value=1e-6,
+    #     stem_stride=1,
 
-        # loss_name="MaskedMSELoss",
-        # loss_kwargs=dict(
-        #     eps=1e-8,
-        # ),
+    #     transformer_depth=0, # disable transform block
+    #     # transformer_depth=1, # enable depth 1 transform block
+    #     transformer_heads=8,
+    #     transformer_mlp_ratio=4.0,
+    #     transformer_dropout=0.0,
 
-        # loss_name="GeoMSELoss", # latitudes are injected automatically
-        # loss_kwargs=dict(
-        #     eps=1e-8,
-        # ),
+    #     refinement_depth=2,
 
-        loss_name="GeoMaskedMSELoss", # latitudes are injected automatically
-        loss_kwargs=dict(
-            eps=1e-8,
-        ),
+    #     # zero_init_output=True,
+    # ),
 
-        # loss_name="HuberLoss",
-        # loss_kwargs=dict(
-        #     delta=2.0,
-        # ),
+    # convnext_kwargs = dict(
+    #     encoder_depths=(2, 2, 3, 3),
+    #     decoder_depths=(2, 2, 2),
+    #     dims=(32, 64, 128, 256),
+    #     stem_stride=1,
 
-        # loss_name="VarNormMaskMSELoss",
-        # loss_kwargs=dict(
-        #     eps=1e-8,
-        # ),
+    #     drop_path_rate=0.1,
+    #     layer_scale_init_value=1e-6,
 
-        # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
-        # loss_kwargs=dict(
-        #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
-        #     scale_weights=(0.1, 0.4, 0.5),
-        #     lambda_multiscale=0.5,
-        #     lambda_batch_mean=1.0,
-        #     lambda_identity=0.5,
-        #     pool_stride=3,
-        #     eps=1e-8,
-        # ),
+    #     transformer_depth=1,
+    #     transformer_heads=8,
+    #     transformer_mlp_ratio=4.0,
+    #     transformer_dropout=0.0,
 
-        # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
-        # loss_kwargs=dict(
-        #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
-        #     cvar_fraction=0.2,
-        #     lambda_cvar=0.2,
-        #     eps=1e-8,
-        # ),
+    #     refinement_depth=2,
 
-        # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
-        # loss_kwargs=dict(
-        #     # Geographic size of each spatial patch used to compare
-        #     # corrected-model MSE against the zero-residual baseline MSE.
-        #     # Automatically converted to a grid-cell patch_size.
-        #     spatial_patch_size_degrees=10.0,
-        #     # Strength of the spatial degradation penalty relative to the
-        #     # global GeoMaskedMSE term. Larger values more strongly discourage
-        #     # local regions from becoming worse than the baseline forecast.
-        #     lambda_degradation=0.2,
-        #     # Fraction of spatial patches used for the degradation penalty.
-        #     # 0.2 means the loss focuses on the worst 20% of patches according
-        #     # to relative degradation.
-        #     degradation_fraction=0.2,
-        #     # Stabilizes relative degradation where baseline patch MSE is very
-        #     # small. The denominator is floored at 2% of the mean baseline
-        #     # patch MSE, avoiding excessively large relative penalties.
-        #     relative_floor_fraction=0.02,
-        #     # Numerical stability constant used in divisions and clamping.
-        #     eps=1e-8,
-        # ),
+    #     # zero_init_output=True,
+    # ),
 
-        init_learning_rate=1e-3,
-        # weight_decay=1e-3,
-        weight_decay=1e-4,
-        # weight_decay=0,
-        batch_size=16,
-        target_realization_avg=False,
-        fill_nan_value=0.0,
-        torch_mask="target",
-        training_norm="BatchNorm2d", # ignored for convnext (uses only LayerNorm)
-        # training_norm="GroupNorm",
-        # training_norm="LayerNorm", # unsupported for SmaAt UNet
-        train_fraction=0.90,
-        accumulate_grad_batches=2,
-        max_epochs=50,
-        early_stopping_patience=20,
+    # Loss
+    # loss_name="MSELoss",
+    # loss_kwargs={},
 
-        trainer_precision="32-true",
-        interpolate_analysis=True,
-    )
+    # loss_name="MaskedMSELoss",
+    # loss_kwargs=dict(
+    #     eps=1e-8,
+    # ),
+
+    # loss_name="GeoMSELoss", # latitudes are injected automatically
+    # loss_kwargs=dict(
+    #     eps=1e-8,
+    # ),
+
+    loss_name="GeoMaskedMSELoss", # latitudes are injected automatically
+    loss_kwargs=dict(
+        eps=1e-8,
+    ),
+
+    # loss_name="HuberLoss",
+    # loss_kwargs=dict(
+    #     delta=2.0,
+    # ),
+
+    # loss_name="VarNormMaskMSELoss",
+    # loss_kwargs=dict(
+    #     eps=1e-8,
+    # ),
+
+    # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
+    # loss_kwargs=dict(
+    #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
+    #     scale_weights=(0.1, 0.4, 0.5),
+    #     lambda_multiscale=0.5,
+    #     lambda_batch_mean=1.0,
+    #     lambda_identity=0.5,
+    #     pool_stride=3,
+    #     eps=1e-8,
+    # ),
+
+    # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
+    # loss_kwargs=dict(
+    #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
+    #     cvar_fraction=0.2,
+    #     lambda_cvar=0.2,
+    #     eps=1e-8,
+    # ),
+
+    # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
+    # loss_kwargs=dict(
+    #     # Geographic size of each spatial patch used to compare
+    #     # corrected-model MSE against the zero-residual baseline MSE.
+    #     # Automatically converted to a grid-cell patch_size.
+    #     spatial_patch_size_degrees=10.0,
+    #     # Strength of the spatial degradation penalty relative to the
+    #     # global GeoMaskedMSE term. Larger values more strongly discourage
+    #     # local regions from becoming worse than the baseline forecast.
+    #     lambda_degradation=0.2,
+    #     # Fraction of spatial patches used for the degradation penalty.
+    #     # 0.2 means the loss focuses on the worst 20% of patches according
+    #     # to relative degradation.
+    #     degradation_fraction=0.2,
+    #     # Stabilizes relative degradation where baseline patch MSE is very
+    #     # small. The denominator is floored at 2% of the mean baseline
+    #     # patch MSE, avoiding excessively large relative penalties.
+    #     relative_floor_fraction=0.02,
+    #     # Numerical stability constant used in divisions and clamping.
+    #     eps=1e-8,
+    # ),
+
+    init_learning_rate=1e-3,
+    # weight_decay=1e-3,
+    weight_decay=1e-4,
+    # weight_decay=0,
+    batch_size=16,
+    target_realization_avg=False,
+    fill_nan_value=0.0,
+    torch_mask="target",
+    training_norm="BatchNorm2d", # ignored for convnext (uses only LayerNorm)
+    # training_norm="GroupNorm",
+    # training_norm="LayerNorm", # unsupported for SmaAt UNet
+    train_fraction=0.90,
+    accumulate_grad_batches=2,
+    max_epochs=50,
+    early_stopping_patience=20,
+
+    trainer_precision="32-true",
+    interpolate_analysis=True,
+)

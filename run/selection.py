@@ -1,54 +1,126 @@
+from collections.abc import Iterator
+from typing import Literal
+from types import ModuleType
 
-import sys
+from importlib import import_module
+
+from dataclasses import replace
+from functools import partial
+
 from pathlib import Path
 
+import sys
 # Support direct execution from run/
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from earthml import Settings, ParallelDimension
+from earthml import Settings, ExperimentConfig
 
-from machines.selection import MACHINE
-
-
-# ==========================================================
-# Campaign
-# ==========================================================
-
-from campaigns.seasonal_baseline import make_config
-# from campaigns.seasonal_ablation import make_config
-# from campaigns.weather_baseline import make_config
-# from campaigns.weather_ablation import make_config
-
+from machines.profile import ExperimentPaths, MachineProfile
 
 # ==========================================================
-# Parallelization
+# Selection
 # ==========================================================
 
-# Empty: sequential execution
-PARALLEL_BY: tuple[ParallelDimension, ...] = (
-    # "configuration",
-    # "variable",
-    # "region",
-    # "leadtime",
-    # "init_period",
-    # "regional_subdivision",
-    # "neural_member",
-)
+EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "weather"
 
+MACHINE_NAME: Literal["juno", "macstudio"] = "juno"
+
+# ==========================================================
+# Configuration loading
+# ==========================================================
+
+CONFIG = import_module(f"experiments.{EXPERIMENT_TYPE}")
+MACHINE: MachineProfile = import_module(f"machines.{MACHINE_NAME}").MACHINE
+
+PARALLEL_BY = CONFIG.PARALLEL_BY
+
+# ==========================================================
+# Factories
+# ==========================================================
+
+def make_settings(
+    var: str,
+    region_name: str,
+    region_location: dict | None,
+    *,
+    paths: ExperimentPaths,
+    config: ModuleType,
+) -> Settings:
+    model_fc, model_an = config.VARIABLE_MODELS.get(
+        var,
+        config.DEFAULT_MODELS,
+    )
+
+    return replace(
+        config.SETTINGS,
+
+        **paths.settings_kwargs(),
+
+        var_file_fc=var,
+        var_file_an=var,
+        var_fc=var,
+        var_an=var,
+
+        model_fc=model_fc,
+        model_an=model_an,
+
+        region_name=region_name,
+        region=region_location,
+    )
+
+
+def extra_configurations(
+    base: Settings,
+    *,
+    config: ModuleType,
+) -> Iterator[tuple[str, Settings]]:
+    for name, overrides in config.EXTRA_CONFIGURATIONS.items():
+        yield name, replace(base, **overrides)
+
+
+def make_config(
+    machine: MachineProfile,
+    *,
+    config: ModuleType,
+    experiment_name: str | None = None,
+) -> ExperimentConfig:
+    if experiment_name is None:
+        experiment_name = config.EXPERIMENT_NAME
+
+    paths = machine.experiment_paths(
+        EXPERIMENT_TYPE,
+        experiment_name,
+    )
+
+    return ExperimentConfig(
+        root=paths.exp_root_dir,
+        settings_factory=partial(
+            make_settings,
+            paths=paths,
+            config=config,
+        ),
+        variables=config.VARIABLES,
+        regions=config.REGIONS,
+        ablations=config.ABLATIONS,
+        ablation_mode=config.ABLATION_MODE,
+        extra_configurations=(
+            partial(extra_configurations, config=config)
+            if config.EXTRA_CONFIGURATIONS
+            else None
+        ),
+    )
 
 # ==========================================================
 # Campaign selection
 # ==========================================================
 
 def get_selection() -> tuple[Path, list[Settings]]:
-    config = make_config(MACHINE)
-    settings = list(config.iter_settings())
+    config = make_config(MACHINE, config=CONFIG)
 
+    settings = list(config.iter_settings())
     if not settings:
-        raise RuntimeError(
-            f"No experiments generated for {config.root}"
-        )
+        raise RuntimeError(f"No experiments generated for {config.root}")
 
     return config.root, settings

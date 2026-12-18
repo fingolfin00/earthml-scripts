@@ -1,18 +1,19 @@
 
-import os
-import sys
-import gc
-
 from typing import Literal
 from pathlib import Path
 from dataclasses import asdict
+from importlib import import_module
 
+import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
+import sys
 # Shared repository modules
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
+
+import gc
 
 import numpy as np
 import pandas as pd
@@ -57,7 +58,7 @@ from earthml.experiments.execution import configure_runtime
 from earthml.experiments.concurrency import configuration_scope
 from earthml.experiments.artifacts import normalized_prediction_store
 
-from machines.selection import MACHINE
+from machines.profile import MachineProfile
 from utils.selection import select_saved_experiments
 
 
@@ -68,7 +69,13 @@ logger = get_logger()
 # ==========================================================
 
 EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "weather"
+MACHINE_NAME: Literal["juno", "macstudio"] = "juno"
+
 EXPERIMENT_NAME = "weather_atmo"
+
+MACHINE: MachineProfile = import_module(
+    f"machines.{MACHINE_NAME}"
+).MACHINE
 
 VARIABLES = [
     # Atmosphere
