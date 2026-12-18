@@ -100,7 +100,7 @@ def main() -> None:
             root,
             group,
             len(groups),
-            CONFIG.CONSOLIDATE_PARALLEL_BY
+            CONFIG.CONSOLIDATE_PARALLEL_BY,
             machine=MACHINE,
         )
 
