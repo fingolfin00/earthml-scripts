@@ -1,650 +1,339 @@
-from typing import Literal
 from pathlib import Path
 
+from selection import configure_matplotlib, get_selection
+
+configure_matplotlib()
+
+import pandas as pd
 import xarray as xr
-
-import warnings
-from dask.array import PerformanceWarning
-
-warnings.simplefilter("ignore", FutureWarning)
-warnings.filterwarnings(
-    "ignore",
-    category=PerformanceWarning,
+from earthml import ClimPeriod, Settings
+from earthml.metrics import LeadtimeAgg, PeriodReference
+from earthml.plots import lead_label, plot_rank_histogram, safe_label
+from metrics import (
+    MetricDatasets,
+    ModelName,
+    TimeRange,
+    calculate_model_metrics,
+    prepare_metric_datasets,
 )
 
-import earthml
-from earthml import (
-    LeadtimeUnit,
-    ClimPeriod,
-    get_experiment_configs,
-    get_and_subset_datasets,
-)
-from earthml.metrics import (
-    LeadtimeAgg,
-    MetricKind,
-    get_metrics,
-    calculate_save_and_subset_climatologies,
-)
-from earthml.plots import (
-    safe_label,
-    lead_label,
-    plot_rank_histogram,
+# ==========================================================
+# Plot settings
+# ==========================================================
+
+PLOT_MODELS: tuple[ModelName, ...] = (
+    "fc",
+    # "clim-fc",
+    "mlfc",
 )
 
+REGENERATE_PLOTS = True
 
-def main() -> None:
-    # ==========================================================
-    # Paths
-    # ==========================================================
+PLOT_TITLE = True
+PLOT_LABELS = True
+TITLE_SIZE = None
+LABEL_SIZE = 14
+TICK_SIZE = 12
+DPI = 200
+FIGSIZE = (8, 4.8)
 
-    # Seasonal
-    exp_name = "experiments"
+# None -> pool rank counts across neural members.
+NEURAL_MEMBER: int | None = None
 
-    # Weather
-    # exp_name = "weather_atmo"
-    # exp_name = "weather_atmo_target"
-    # exp_name = "weather_atmo_architecture"
+# ==========================================================
+# Data processing
+# ==========================================================
 
-    experiments_root = Path(
-        "/Users/jacopodallaglio/ML/training/seasonal/experiments"
-        # f"/work/cmcc/jd19424/ML/MLBC/experiments/{exp_name}"
-    )
+INTERPOLATE: bool | None = None
+BUILD_ANALYSIS = True
+RECALCULATE_CLIMATOLOGY = False
 
-    # ==========================================================
-    # Plot settings
-    # ==========================================================
+# ==========================================================
+# Climatology
+# ==========================================================
 
-    metric_kind: MetricKind = "scalar"
+CLIM_TIME_RANGE: TimeRange = "train_val"
+CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
+CLIM_ROLLING_WINDOW = None
+# CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
+# CLIM_ROLLING_WINDOW = 31
 
-    plot_title = True
-    plot_labels = True
+PERIOD_REFERENCE: PeriodReference = "init"
 
-    title_size = None
-    label_size = 14
-    tick_size = 12
-    dpi = 200
+# ==========================================================
+# Time selection
+# ==========================================================
 
-    plot_models = (
-        "fc",
-        "mlfc",
-    )
+TIME_RANGE: TimeRange = "test"
+# TIME_RANGE = ("2018-01-01", "2022-12-31")
+INFERENCE_PERIOD: TimeRange | None = None
 
-    regenerate_plots = True
+PERIODS_REQUESTED = [
+    # "01",
+    # "02",
+    # "03",
+    # "04",
+    # "05",
+    # "06",
+    # "07",
+    # "08",
+    # "09",
+    # "10",
+    # "11",
+    # "12",
+    "all",
+]
 
-    # ==========================================================
-    # Data processing
-    # ==========================================================
+# ==========================================================
+# Leadtime selection and aggregation
+# ==========================================================
 
-    # interpolate = True  # seasonal
-    interpolate = False  # weather
+LEADTIMES: list[int] | None = None
+LEADTIME_AGG_MODE: LeadtimeAgg = "single"
+# "single", "aggregated", "seasonal_window"
 
-    build_analysis = True
-    recalculate_climatology = False
+# ==========================================================
+# Metrics
+# ==========================================================
 
-    # ==========================================================
-    # Climatology
-    # ==========================================================
+METRICS = [
+    "rank_histogram",
+    # "rank_histogram_anom",
+]
 
-    clim_period: ClimPeriod = ClimPeriod.MONTH
-    clim_rolling_window = None
+# ==========================================================
+# Spatial subset
+# ==========================================================
 
-    # clim_period: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
-    # clim_rolling_window = 31
+LAT_RANGE: tuple[float, float] | None = None
+LON_RANGE: tuple[float, float] | None = None
 
-    # Period grouping reference:
-    #   "init"  -> group by forecast initialization time
-    #   "valid" -> group by forecast valid time
-    period_reference: Literal["init", "valid"] = "init"
+# ==========================================================
+# Validation and selection
+# ==========================================================
 
-    # ==========================================================
-    # Time selection
-    # ==========================================================
+def validate_configuration() -> None:
+    if not PLOT_MODELS or len(set(PLOT_MODELS)) != len(PLOT_MODELS):
+        raise ValueError("Select one or more distinct plot models.")
 
-    time_range = None
-    # time_range = ("2018-01-01", "2022-12-31")
+    if not METRICS or not set(METRICS) <= {
+        "rank_histogram", "rank_histogram_anom",
+    }:
+        raise ValueError("Select rank_histogram and/or rank_histogram_anom.")
 
-    inference_period = None
-    # inference_period = ("2025-01-01", "2025-10-10")
-
-    periods_requested = [
-        # "01",
-        # "02",
-        # "03",
-        # "04",
-        # "05",
-        # "06",
-        # "07",
-        # "08",
-        # "09",
-        # "10",
-        # "11",
-        # "12",
-        "all",
-    ]
-
-    # ==========================================================
-    # Lead-time aggregation
-    # ==========================================================
-
-    # leadtime_units = LeadtimeUnit.MONTHS  # seasonal
-    leadtime_units = LeadtimeUnit.HOURS  # weather
-
-    leadtime_agg_mode: LeadtimeAgg = "single"
-    # "single"
-    # "aggregated"
-    # "seasonal_window"
-
-    # ==========================================================
-    # Metrics
-    # ==========================================================
-
-    metrics = [
-        # ======================================================
-        # Ensemble rank histograms - absolute fields
-        # ======================================================
-        "rank_histogram",
-
-        # ======================================================
-        # Ensemble rank histograms - anomaly fields
-        # ======================================================
-        # "rank_histogram_anom",
-    ]
-
-    # ==========================================================
-    # Variables and regions
-    # ==========================================================
-
-    variables = [
-        # Atmosphere
-        # "mslp",
-        "t2m",
-        # "d2m",
-        # "u10",
-        # "v10",
-        # "sst",
-        # "tprate",
-        # "tcc",
-
-        # Ocean
-        # "mlotst",
-        # "ssh",
-        # "sss",
-        # "t20d",
-    ]
-
-    regions = [
-        # "ConUS",
-        # "Europe",
-        # "Pacific",
-        "World",
-        # None,
-    ]
-
-    # ==========================================================
-    # Spatial subset
-    # ==========================================================
-
-    # ConUS
-    # lat_range = (50, 25)
-    # lon_range = (-130, -60)
-
-    # Europe
-    # lat_range = (80, 30)
-    # lon_range = (-30, 60)
-
-    # Pacific
-    # lat_range = (20, -20)
-    # lon_range = (-195, -135)
-
-    # Whole configured region
-    lat_range = None
-    lon_range = None
-
-    # ==========================================================
-    # Experiment selection
-    # ==========================================================
-
-    settings = get_experiment_configs(
-        experiments_root,
-        var_fc=variables,
-        region_name=regions,
-
-        # net_name="ConvNeXtTransformerUNet",
-        net_name="SmaAt_UNet",
-
-        target_mode="analysis",
-
-        # input_realization_avg=False,
-
-        loss_name="GeoMaskedMSELoss",
-
-        # train_start="2019-10-14",
-        # train_subsamples=1000,
-
-        # seasonal_encoding=True,
-        # ensemble_encoding=True,
-
-        # separate_training_by_init_period=None,
-        # separate_training_by_init_period=ClimPeriod.MONTH,
-    )
-
-    print(f"Found {len(settings)} matching experiment(s).")
-
-    n = 0
-
-    for s in settings:
-        # ======================================================
-        # Time range
-        # ======================================================
-
-        if inference_period is None:
-            valid_time_range = (
-                (s.test_start, s.test_end)
-                if time_range is None
-                else time_range
-            )
-
-            mlfc_path = None
-
-        else:
-            valid_time_range = (
-                inference_period
-                if time_range is None
-                else time_range
-            )
-
-            inference_start, inference_end = inference_period
-
-            mlfc_path = (
-                s.exp_dir
-                / "inference"
-                / f"{inference_start}_{inference_end}"
-                / "test_corrected.zarr"
-            )
-
-        clim_time_range = (
-            s.train_start,
-            s.val_end,
+    if PERIOD_REFERENCE == "valid" and LEADTIME_AGG_MODE == "aggregated":
+        raise ValueError(
+            "Valid-time grouping requires single or seasonal_window leadtimes."
         )
 
-        # ======================================================
-        # Spatial range
-        # ======================================================
+    if not PERIODS_REQUESTED:
+        raise ValueError("No periods requested.")
 
-        lat_lon = (
-            list(s.region.values())
-            if s.region is not None
-            else [None, None]
-        )
 
-        valid_lat_range = (
-            lat_lon[0]
-            if lat_range is None
-            else lat_range
-        )
+def select_histogram(
+    da: xr.DataArray,
+    *,
+    period_dim: str,
+    period_value: object,
+    leadtime_dim: str,
+    lead_value: object,
+    model: ModelName,
+) -> xr.DataArray:
+    """Select a single period and leadtime before the renderer pools counts."""
 
-        valid_lon_range = (
-            lat_lon[1]
-            if lon_range is None
-            else lon_range
-        )
+    da = da.sel({
+        period_dim: period_value,
+        leadtime_dim: lead_value,
+    })
 
-        # ======================================================
-        # Dimensions / grouping
-        # ======================================================
-
-        leadtime_agg_coord = (
-            "leadtime"
-            if leadtime_agg_mode == "single"
-            else "leadtime_seasonal"
-        )
-
-        period_dim = (
-            f"{period_reference}_{clim_period.value}"
-        )
-
-        if (
-            period_reference == "valid"
-            and leadtime_agg_mode == "aggregated"
-        ):
+    if NEURAL_MEMBER is not None and "neural_member" in da.dims:
+        if NEURAL_MEMBER not in da["neural_member"].values:
             raise ValueError(
-                "period_reference='valid' is not supported with "
-                "leadtime_agg_mode='aggregated' because an aggregated "
-                "forecast has no unique valid time. Use 'single' or "
-                "'seasonal_window'."
+                f"Neural member {NEURAL_MEMBER} is unavailable for {model}."
             )
 
-        print(
-            f"Generate {leadtime_agg_mode} histograms "
-            f"grouped by {period_dim} for "
-            f"{s.var_an, s.var_fc} in {s.region_name} "
-            f"(lon={valid_lon_range}, lat={valid_lat_range})"
-        )
+        da = da.sel(neural_member=NEURAL_MEMBER, drop=True)
 
-        # ======================================================
-        # Data
-        # ======================================================
+    if "rank" not in da.dims:
+        raise ValueError(f"Missing rank dimension for {model}: {da.dims}")
 
-        fc, an, mlfc = get_and_subset_datasets(
-            s,
-            leadtime_units=leadtime_units,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_time_range,
-            interpolate=interpolate,
-            mlfc_path=mlfc_path,
-        )
+    return da
 
-        if mlfc is not None:
-            mlfc = mlfc.assign_coords(
-                leadtime=s.leadtimes
-            )
+# ==========================================================
+# Plotting
+# ==========================================================
 
-        # ======================================================
-        # Climatologies
-        # ======================================================
+def plot_histograms(
+    s: Settings,
+    datasets: MetricDatasets,
+    histograms_by_model: dict[ModelName, xr.Dataset],
+    *,
+    period_dim: str,
+    leadtime_dim: str,
+) -> int:
+    saved = 0
 
-        (
-            fc_clim,
-            an_clim,
-            mlfc_clim,
-        ) = calculate_save_and_subset_climatologies(
-            s,
-            leadtime_units=leadtime_units,
-            force=recalculate_climatology,
-            clim_period=clim_period,
-            rolling_window=clim_rolling_window,
-            rolling_center=True,
-            rolling_min_periods=1,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=clim_time_range,
-            time_start=None,
-            interpolate=interpolate,
-            engine="zarr",
-            build_analysis=build_analysis,
-            coord_rename_fc=None,
-            coord_rename_an=None,
-        )
-
-        if mlfc_clim is not None:
-            mlfc_clim = mlfc_clim.assign_coords(
-                leadtime=s.leadtimes
-            )
-
-        # ======================================================
-        # Lead-time selection
-        # ======================================================
-
-        leadtime_dim = fc.earthml.guessed_dims.leadtime
-
-        fc = fc.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        an = an.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        fc_clim = fc_clim.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        an_clim = an_clim.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        # ======================================================
-        # Models
-        # ======================================================
-
-        model_datasets = {
-            "fc": fc,
-            "mlfc": mlfc,
-        }
-
-        model_climatologies = {
-            "fc": fc_clim,
-            "mlfc": mlfc_clim,
-        }
-
-        # ======================================================
-        # Calculate histograms
-        # ======================================================
-
-        metric_histograms_by_model: dict[
-            str,
-            xr.Dataset,
-        ] = {}
-
-        for model in plot_models:
-            ds = model_datasets[model]
-            ds_clim = model_climatologies[model]
-
-            if ds is None or ds_clim is None:
-                continue
-
-            print(
-                f"Get {model} rank histograms"
-            )
-
-            metric_histograms_by_model[model] = get_metrics(
-                an=an,
-                fc=ds,
-                var=s.var_fc,
-                metric_kind=metric_kind,
-                leadtime_agg=leadtime_agg_mode,
-
-                # Rank histograms require ensemble members.
-                realization_agg=False,
-
-                an_clim=an_clim,
-                fc_clim=ds_clim,
-
-                metrics=metrics,
-
-                leadtime_windows=(
-                    s.seasonal_leadtime_windows
-                ),
-
-                leadtime_agg_coord=(
-                    leadtime_agg_coord
-                ),
-
-                clim_period=clim_period,
-
-                period_reference=period_reference,
-                period_dim=period_dim,
-                periods_requested=periods_requested,
-
-                leadtime_unit=leadtime_units,
-
-                align=False,
-                fair_correction=False,
-            )
-
-        # ======================================================
-        # Available models
-        # ======================================================
-
+    for metric in METRICS:
         available_models = [
             model
-            for model in plot_models
-            if model in metric_histograms_by_model
+            for model in PLOT_MODELS
+            if model in histograms_by_model
+            and metric in histograms_by_model[model]
         ]
 
-        if not available_models:
+        if len(available_models) != len(PLOT_MODELS):
+            missing = set(PLOT_MODELS) - set(available_models)
+            print(f"Skipping {metric}: unavailable for {sorted(missing)}")
             continue
 
-        # ======================================================
-        # Available metrics
-        # ======================================================
+        reference = histograms_by_model[available_models[0]][metric]
 
-        available_metrics = [
-            metric
-            for metric in metrics
-            if all(
-                metric in metric_histograms_by_model[model]
-                for model in available_models
-            )
-        ]
+        for period_value in reference[period_dim].values:
+            if str(period_value) not in PERIODS_REQUESTED:
+                continue
 
-        if not available_metrics:
-            continue
+            for lead_value in reference[leadtime_dim].values:
+                label = safe_label(lead_label(reference, lead_value, leadtime_dim))
 
-        print(
-            f"Plotting histogram metrics "
-            f"{available_metrics} for models "
-            f"{available_models}"
-        )
-
-        # ======================================================
-        # Periods
-        # ======================================================
-
-        reference_ds = (
-            metric_histograms_by_model[
-                available_models[0]
-            ]
-        )
-
-        available_periods = [
-            str(value)
-            for value in reference_ds[period_dim].values
-            if str(value) in periods_requested
-        ]
-
-        # ======================================================
-        # Plot
-        # ======================================================
-
-        for metric in available_metrics:
-            for period_value in available_periods:
-
-                reference_da = (
-                    metric_histograms_by_model[
-                        available_models[0]
-                    ][metric]
+                common_path = (
+                    Path("histograms")
+                    / safe_label(period_dim)
+                    / safe_label(str(period_value))
+                    / (
+                        f"time_{safe_label(datasets.time_range)}"
+                        f"_lat_{safe_label(datasets.lat_range)}"
+                        f"_lon_{safe_label(datasets.lon_range)}"
+                    )
+                    / metric
+                    / LEADTIME_AGG_MODE
                 )
 
-                for lead_value in reference_da[
-                    leadtime_agg_coord
-                ].values:
+                member_suffix = (
+                    f"_neural{NEURAL_MEMBER}"
+                    if NEURAL_MEMBER is not None
+                    else ""
+                )
 
-                    label = safe_label(
-                        lead_label(
-                            reference_da,
-                            lead_value,
-                            leadtime_agg_coord,
-                        )
+                filename = (
+                    f"{s.var_fc}_{metric}_{'-'.join(available_models)}"
+                    f"_lead_{label}{member_suffix}.png"
+                )
+
+                out_file = s.plot_dir / common_path / filename
+
+                if out_file.exists() and not REGENERATE_PLOTS:
+                    continue
+
+                histogram_das = [
+                    select_histogram(
+                        histograms_by_model[model][metric],
+                        period_dim=period_dim,
+                        period_value=period_value,
+                        leadtime_dim=leadtime_dim,
+                        lead_value=lead_value,
+                        model=model,
                     )
+                    for model in available_models
+                ]
 
-                    # --------------------------------------------------
-                    # Select the exact lead time and period BEFORE
-                    # plot_rank_histogram().
-                    #
-                    # plot_rank_histogram reduces every remaining
-                    # dimension except "rank".
-                    # --------------------------------------------------
+                # The renderer accepts date-only strings for its title.
+                title_time_range = tuple(
+                    pd.Timestamp(value).strftime("%Y-%m-%d")
+                    for value in datasets.time_range
+                )
 
-                    histogram_das = []
+                print(f"Saving histogram {out_file}")
 
-                    for model in available_models:
-                        da = (
-                            metric_histograms_by_model[
-                                model
-                            ][metric]
-                        )
+                plot_rank_histogram(
+                    histogram_das,
+                    var=s.var_fc,
+                    metric=metric,
+                    models=available_models,
+                    start_period=str(period_value),
+                    out_file=out_file,
+                    time_range=title_time_range,
+                    plot_title=PLOT_TITLE,
+                    plot_labels=PLOT_LABELS,
+                    title_size=TITLE_SIZE,
+                    label_size=LABEL_SIZE,
+                    tick_size=TICK_SIZE,
+                    figsize=FIGSIZE,
+                    dpi=DPI,
+                )
 
-                        selectors = {}
+                saved += 1
 
-                        if period_dim in da.dims:
-                            selectors[
-                                period_dim
-                            ] = period_value
+    return saved
 
-                        if leadtime_agg_coord in da.dims:
-                            selectors[
-                                leadtime_agg_coord
-                            ] = lead_value
+# ==========================================================
+# Experiment workflow
+# ==========================================================
 
-                        if selectors:
-                            da = da.sel(
-                                selectors
-                            )
-
-                        da = da.squeeze(
-                            drop=True
-                        )
-
-                        histogram_das.append(
-                            da
-                        )
-
-                    # --------------------------------------------------
-                    # Output
-                    # --------------------------------------------------
-
-                    common_path = (
-                        Path("histograms")
-                        / safe_label(period_dim)
-                        / safe_label(period_value)
-                        / (
-                            f"time_"
-                            f"{safe_label(valid_time_range)}"
-                            f"_lat_"
-                            f"{safe_label(valid_lat_range)}"
-                            f"_lon_"
-                            f"{safe_label(valid_lon_range)}"
-                        )
-                        / metric
-                        / leadtime_agg_mode
-                    )
-
-                    filename = (
-                        f"{s.var_fc}_{metric}_"
-                        f"{'-'.join(available_models)}"
-                        f"_lead_{label}.png"
-                    )
-
-                    out_file = (
-                        s.plot_dir
-                        / common_path
-                        / filename
-                    )
-
-                    if (
-                        out_file.exists()
-                        and not regenerate_plots
-                    ):
-                        continue
-
-                    print(
-                        f"Saving histogram "
-                        f"{out_file}"
-                    )
-
-                    plot_rank_histogram(
-                        histogram_das,
-                        var=s.var_fc,
-                        metric=metric,
-                        models=available_models,
-                        start_period=period_value,
-                        out_file=out_file,
-                        time_range=valid_time_range,
-                        plot_title=plot_title,
-                        plot_labels=plot_labels,
-                        title_size=title_size,
-                        label_size=label_size,
-                        tick_size=tick_size,
-                        dpi=dpi,
-                    )
-
-                    n += 1
-
-    print(
-        f"Done. Saved {n} plots."
+def plot_experiment(s: Settings) -> int:
+    datasets = prepare_metric_datasets(
+        s,
+        time_range=TIME_RANGE,
+        clim_time_range=CLIM_TIME_RANGE,
+        inference_period=INFERENCE_PERIOD,
+        leadtimes=LEADTIMES,
+        lat_range=LAT_RANGE,
+        lon_range=LON_RANGE,
+        clim_period=CLIM_PERIOD,
+        clim_rolling_window=CLIM_ROLLING_WINDOW,
+        interpolate=INTERPOLATE,
+        build_analysis=BUILD_ANALYSIS,
+        recalculate_climatology=RECALCULATE_CLIMATOLOGY,
+        models=PLOT_MODELS,
     )
+
+    period_dim = f"{PERIOD_REFERENCE}_{datasets.clim_period.value}"
+    leadtime_dim = (
+        datasets.leadtime_dim
+        if LEADTIME_AGG_MODE == "single"
+        else "leadtime_seasonal"
+    )
+
+    print(f"Generate {LEADTIME_AGG_MODE} rank histograms for {s.output_name}")
+
+    histograms_by_model = calculate_model_metrics(
+        s,
+        datasets,
+        metrics=METRICS,
+        metric_kind="scalar",
+        leadtime_agg=LEADTIME_AGG_MODE,
+        leadtime_agg_coord=leadtime_dim,
+        period_reference=PERIOD_REFERENCE,
+        period_dim=period_dim,
+        periods_requested=PERIODS_REQUESTED,
+        neural_agg="member",
+        include_improvement_metrics=False,
+        fair_correction=False,
+    )
+
+    return plot_histograms(
+        s,
+        datasets,
+        histograms_by_model,
+        period_dim=period_dim,
+        leadtime_dim=leadtime_dim,
+    )
+
+# ==========================================================
+# Main
+# ==========================================================
+
+def main() -> None:
+    validate_configuration()
+
+    root, settings = get_selection()
+    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    saved = 0
+
+    for s in settings:
+        saved += plot_experiment(s)
+
+    print(f"Done. Saved {saved} plots.")
 
 
 if __name__ == "__main__":

@@ -1,84 +1,64 @@
-from typing import Literal
 from collections import defaultdict
 from collections.abc import Sequence
-
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
-import numpy as np
-import xarray as xr
+from selection import (
+    COMMON_PLOT_DIR,
+    VARIABLES,
+    configure_matplotlib,
+    get_selection,
+)
+
+configure_matplotlib()
 
 import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib.colors import to_rgb
-
-import warnings
-from dask.array import PerformanceWarning
-
-warnings.simplefilter("ignore", FutureWarning)
-warnings.filterwarnings(
-    "ignore",
-    category=PerformanceWarning,
-)
-
+import numpy as np
+import pandas as pd
+import xarray as xr
 from dask.diagnostics.progress import ProgressBar
 
-from earthml import (
-    LeadtimeUnit,
-    ClimPeriod,
-    get_experiment_configs,
-    get_and_subset_datasets,
-)
+from earthml import ClimPeriod, LeadtimeUnit, Settings
+
 from earthml.metrics import (
+    ImprovementAgg,
     LeadtimeAgg,
     MetricAgg,
+    PeriodReference,
+    get_aggregated_metric_improvements,
+    get_required_improvement_metrics,
+    get_scalar_metrics,
     is_deterministic,
     is_probabilistic,
-    get_scalar_metrics,
-    ImprovementAgg,
-    get_aggregated_metric_improvements,
-    calculate_save_and_subset_climatologies,
-    stack_hour_clim,
-    groupby_period,
-    get_required_improvement_metrics,
-)
-from earthml.plots import (
-    safe_label,
-    plot_profile,
 )
 
-# ==========================================================
-# Paths
-# ==========================================================
+from earthml.plots import plot_metric_profile, safe_label
 
-# Seasonal
-EXP_NAME = "experiments"
+from matplotlib.colors import to_rgb
 
-# Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_target"
-# EXP_NAME = "weather_atmo_architecture"
-
-EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
-)
-
-COMMON_PLOT_DIR = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}/plots"
-    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}/plots/common"
+from metrics import (
+    MetricDatasets,
+    ModelComparison,
+    ModelName,
+    TimeRange,
+    get_required_models,
+    prepare_metric_datasets,
+    resolve_inference_selection,
 )
 
 # ==========================================================
 # Model settings
 # ==========================================================
 
-PLOT_MODELS = (
+PLOT_MODELS: tuple[ModelName, ...] = (
     "fc",
     "mlfc",
     # "clim-fc",
 )
 
-MODEL_COMPARISONS = (
+MODEL_COMPARISONS: tuple[ModelComparison, ...] = (
     ("fc", "mlfc"),
     # ("clim-fc", "mlfc"),
     # ("fc", "clim-fc"),
@@ -88,8 +68,7 @@ MODEL_COMPARISONS = (
 # Global flags
 # ==========================================================
 
-INTERPOLATE = True # seasonal
-# INTERPOLATE = False # weather
+INTERPOLATE: bool | None = None
 
 BUILD_ANALYSIS = True
 
@@ -103,7 +82,7 @@ MATERIALIZE_ONCE = False # compute metric datasets once before repeated plotting
 
 PLOT_PHYSICAL_MEMBERS = False
 PLOT_PHYSICAL_SPREAD = False
-PHYSICAL_SPREAD = "std" # "std" or "minmax"
+PHYSICAL_SPREAD: Literal["std", "minmax"] = "std"
 
 PHYSICAL_MEMBER_ALPHA = 0.25
 PHYSICAL_MEMBER_LINEWIDTH = 0.6
@@ -114,7 +93,7 @@ PHYSICAL_MEMBER_LINESTYLE = "-"
 # ==========================================================
 
 PLOT_NEURAL_SPREAD = True
-NEURAL_SPREAD = "minmax" # "std" or "minmax"
+NEURAL_SPREAD: Literal["std", "minmax"] = "minmax"
 NEURAL_SPREAD_ALPHA = 0.18
 
 PLOT_NEURAL_MEMBERS = True
@@ -149,29 +128,27 @@ SPLIT_RANGE: list[Literal["train", "val", "test"]] = [
     "test",
 ]
 
-TIME_RANGE = None
+TIME_RANGE: tuple[str, str] | None = None
 # TIME_RANGE = ("2018-01-01", "2022-12-31")
 
-INFERENCE_PERIOD = None
+INFERENCE_PERIOD: TimeRange | None = None
 # INFERENCE_PERIOD = ("2025-01-01", "2025-10-31")
 
 # None -> automatically select periods based on plot requests
 # Otherwise, explicitly select the requested periods
-PERIODS_REQUESTED = None
+PERIODS_REQUESTED: list[str] | None = None
 # PERIODS_REQUESTED = ["01", "12"]
 
 # ==========================================================
 # Climatology
 # ==========================================================
 
-CLIM_TIME_RANGE: tuple[str, str] | Literal[
-    "train", "val", "test", "train_val", "full"
-] = (
+CLIM_TIME_RANGE: TimeRange = (
     "train" # seasonal
     # "train_val" # weather
 )
 
-CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
+CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW = None
 # CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
 # CLIM_ROLLING_WINDOW = 31
@@ -181,7 +158,7 @@ CLIM_ROLLING_WINDOW = None
 # Period grouping reference:
 #   "init"  -> group metrics by forecast initialization time
 #   "valid" -> group metrics by forecast valid time (init + lead time)
-PERIOD_REFERENCE = "valid"
+PERIOD_REFERENCE: PeriodReference = "valid"
 
 # ==========================================================
 # Metric aggregation
@@ -206,10 +183,7 @@ LEADTIME_AGG_MODE: LeadtimeAgg = "single"
 # "aggregated"
 # "seasonal_window"
 
-LEADTIME_UNITS = LeadtimeUnit.MONTHS # seasonal
-# LEADTIME_UNITS = LeadtimeUnit.HOURS # weather
-
-LEADTIME_PROFILE_LABEL = f"Lead time [{LEADTIME_UNITS.value}]"
+LEADTIMES: list[int] | None = None  # all configured leadtimes
 
 # ==========================================================
 # Metrics
@@ -294,69 +268,6 @@ METRICS = [
     # "roc_anom_middle",
     # "roc_anom_upper",
 ]
-
-# ==========================================================
-# Experiment selection
-# ==========================================================
-
-VARIABLES = [
-    # Atmosphere
-    # "mslp",
-    "t2m",
-    # "d2m",
-    # "u10",
-    # "v10",
-    # "sst",
-    # "tprate",
-    # "tcc",
-
-    # Ocean
-    # "mlotst",
-    # "ssh",
-    # "sss",
-    # "t20d",
-]
-
-REGIONS = [
-    # "ConUS",
-    # "Europe",
-    # "Pacific",
-    "World",
-    # None,
-]
-
-FILTERS = dict(
-    # net_name="ConvNeXtTransformerUNet",
-    net_name="SmaAt_UNet",
-    # smaatunet_kwargs={"conv_kernel_size": 5},
-
-    # target_mode="analysis",
-
-    # seasonal_encoding=True,
-    # ensemble_encoding=True,
-    # input_realization_avg=True,
-    # channel_representation="variable",
-
-    # normalization_input_mean="sample",
-    # normalization_input_std="sample",
-    # normalization_target_mean="sample",
-    # normalization_target_std="sample",
-    # sample_target_mean="input",
-    # sample_target_std="input",
-
-    loss_name="GeoMaskedMSELoss",
-    # loss_name="GeoMaskedMSEMultiScaleLoss",
-    # loss_name="SpatialDegradationMSELoss",
-
-    # train_start="2019-10-14",
-
-    # separate_training_by_init_period=None,
-    # separate_training_by_init_period=ClimPeriod.MONTH,
-
-    # extra_suffix_folder="264samples_consecutive",
-    # extra_suffix_folder="NOAA_copy",
-    # extra_suffix_folder="",
-)
 
 # ==========================================================
 # Spatial subset
@@ -529,8 +440,6 @@ COMBINED_VARIABLE_SOURCE = "mlfc-fc-difference"
 # COMBINED_VARIABLE_SOURCE = "mlfc-fc-normalized"
 # COMBINED_VARIABLE_SOURCE = "mlfc-fc-improved_percentage"
 
-COMBINED_VARIABLE_IS_IMPROVEMENT = COMBINED_VARIABLE_SOURCE.startswith("mlfc-fc-")
-
 COMBINED_VARIABLE_PLOT_FOLDER = "variable_comparison"
 COMBINED_VARIABLE_PLOT_LEGEND = False
 
@@ -583,7 +492,7 @@ VARIABLE_COLORS = {
 
 COMBINED_PLOT_FOLDER = "profile_comparison"
 
-COMPARISON_NAME = EXP_NAME
+COMPARISON_NAME: str | None = None  # default: selected campaign name
 
 COMPARISON_LABELS = None
 
@@ -777,10 +686,6 @@ COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
 # COMBINED_EXPERIMENT_AXIS_LABEL = None
 COMBINED_EXPERIMENT_AXIS_TICK_ROTATION = 45
 
-# ==========================================================
-# Main
-# ==========================================================
-
 IMPROVEMENT_UNITS = {
     "percentage": "%",
     "difference": "Δ",
@@ -788,915 +693,783 @@ IMPROVEMENT_UNITS = {
     "improved_percentage": "improved_percentage",
 }
 
-def main() -> None:
-    period_profile_label = get_period_profile_label(
-        PERIOD_REFERENCE,
-        CLIM_PERIOD,
-    )
+# ==========================================================
+# Prepared profile data
+# ==========================================================
 
-    # Shared plotting defaults
-    plot_kwargs = dict(
-        plot_title=PLOT_TITLE,
-        label_size=LABEL_SIZE,
-        legend_ncol=LEGEND_NCOL,
-        legend_size=LEGEND_SIZE,
-        tick_size=TICK_SIZE,
-        title_size=TITLE_SIZE,
-        title_strftime=TITLE_STRFTIME,
-        dpi=DPI,
-        figsize=FIGSIZE,
-        legend_separate=PLOT_LEGEND_SEPARATE,
-        metric_agg_mode=METRIC_AGG_MODE,
-        variable_name_type=VARIABLE_NAME_TYPE,
-    )
+@dataclass(frozen=True)
+class ProfileContext:
+    time_range: tuple[str, str]
+    lat_range: tuple[float, float] | None
+    lon_range: tuple[float, float] | None
+    leadtimes: tuple[int | float, ...]
+    leadtime_unit: LeadtimeUnit
+    leadtime_dim: str
+    clim_period: ClimPeriod
+    period_dim: str
+    periods_requested: tuple[str, ...]
 
-    # Common arguments for leadtime and climatological curves
-    profile_kwargs = dict(
-        **plot_kwargs,
-        # Physical ensemble
-        realization_dim="realization",
-        physical_spread=PHYSICAL_SPREAD if PLOT_PHYSICAL_SPREAD else None,
-        physical_member_alpha=PHYSICAL_MEMBER_ALPHA,
-        physical_member_linewidth=PHYSICAL_MEMBER_LINEWIDTH,
-        physical_member_linestyle=PHYSICAL_MEMBER_LINESTYLE,
-        # Neural ensemble
-        neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
-        neural_spread_alpha=NEURAL_SPREAD_ALPHA,
-        plot_neural_members=PLOT_NEURAL_MEMBERS,
-        neural_member_alpha=NEURAL_MEMBER_ALPHA,
-        neural_member_linewidth=NEURAL_MEMBER_LINEWIDTH,
-        neural_member_linestyle=NEURAL_MEMBER_LINESTYLE,
-        # Common styling
-        profile_band_bounds=PROFILE_BAND_BOUNDS,
-        profile_band_alpha=PROFILE_BAND_ALPHA,
-        profile_linewidth=PROFILE_LINEWIDTH,
-    )
+    @property
+    def leadtime_label(self) -> str:
+        return f"Lead time [{self.leadtime_unit.value}]"
 
-    # Combined-variable and combined-experiment curves always display markers.
-    combined_profile_kwargs = dict(
-        **profile_kwargs,
-        profile_markers=True,
-    )
+    @property
+    def period_label(self) -> str:
+        return get_period_profile_label(PERIOD_REFERENCE, self.clim_period)
 
-    # ==========================================================
-    # Experiment selection
-    # ==========================================================
-
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        var_fc=set(VARIABLES),
-        region_name=set(REGIONS),
-        **FILTERS,
-    )
-
-    # ==========================================================
-    # Skip experiments without completed forecast outputs
-    # ==========================================================
-
-    # Skip unfinished experiments
-    split_paths = {
-        "train": "output_mlfc_train",
-        "val": "output_mlfc_val",
-        "test": "output_mlfc_test",
-    }
-
-    available_settings = []
-
-    for s in settings:
-        missing = [
-            split
-            for split in SPLIT_RANGE
-            if not getattr(s, split_paths[split]).exists()
-        ]
-
-        if missing:
-            print(
-                f"Skipping unfinished experiment: {s.output_name} "
-                f"(missing MLFC: {', '.join(missing)})"
-            )
-            continue
-
-        available_settings.append(s)
-
-    settings = available_settings
-
-    if not settings:
-        print("No completed experiments available")
-        return
-
-    print(f"Found {len(settings)} matching experiment(s)")
-
-    # ==========================================================
-    # Generate combined profile labels, colors and linestyles
-    # ==========================================================
-
-    plot_combined_experiments = (
-        PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES
-        or PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES
-        or PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES
-    )
-
-    if plot_combined_experiments:
-        if COMPARISON_LABELS is None:
-            fields = {
-                name: short
-                for name, short in COMPARISON_LABEL_FIELDS.items()
-                if len({str(getattr(s, name)) for s in settings}) > 1
-            }
-
-            comparison_labels = []
-
-            for s in settings:
-                parts = []
-
-                for name, short in fields.items():
-                    value = getattr(s, name)
-
-                    if value is False:
-                        continue
-
-                    if value is True:
-                        parts.append(short or name)
-                    else:
-                        parts.append(f"{short}={value}" if short else str(value))
-
-                n = COMPARISON_LABEL_FIELDS_PER_LINE
-                comparison_labels.append(
-                    "\n".join(
-                        ", ".join(parts[i:i+n])
-                        for i in range(0, len(parts), n)
-                    ) or "Default"
-                )
-        else:
-            comparison_labels = COMPARISON_LABELS
-
-        if len(settings) != len(comparison_labels):
-            raise ValueError("Number of experiments and labels differ")
-
-        if len(set(comparison_labels)) != len(comparison_labels):
-            raise ValueError("Comparison labels are not unique")
-
-        comparison_descriptions = list(comparison_labels)
-        if COMPARISON_LABEL_USE_INDEX:
-            comparison_labels = [str(i) for i in range(1, len(settings) + 1)]
-
-        comparison_descriptions_by_index = dict(
-            zip(comparison_labels, comparison_descriptions, strict=True)
-        ) if COMPARISON_LABEL_USE_INDEX else {}
-
-        comparison_labels_by_experiment = {
-            s.exp_dir.name: label
-            for s, label in zip(settings, comparison_labels, strict=True)
-        }
-
-        colors = plt.get_cmap("tab20").resampled(len(comparison_labels))
-
-        comparison_colors = (
-            COMPARISON_COLORS
-            if COMPARISON_COLORS is not None
-            else {
-                **{model: MODEL_COLORS[model] for model in ("fc", "clim-fc")},
-                **{
-                    label: colors(i)
-                    for i, label in enumerate(comparison_labels)
-                },
-            }
+    def group_key(self) -> tuple:
+        return (
+            self.time_range,
+            self.lat_range,
+            self.lon_range,
+            self.leadtimes,
+            self.leadtime_unit,
+            self.leadtime_dim,
+            self.clim_period,
+            self.period_dim,
+            self.periods_requested,
         )
 
-        comparison_linestyles = {
+
+@dataclass
+class ProfileData:
+    s: Settings
+    context: ProfileContext
+    an: xr.Dataset
+    metrics: dict[str, xr.Dataset]
+    fields: dict[str, xr.Dataset]
+    members: dict[str, xr.Dataset]
+    clim_time_range: tuple[str, str]
+
+
+@dataclass
+class ComparisonStyle:
+    labels: dict[Path, str]
+    colors: dict
+    linestyles: dict[str, str]
+    descriptions: dict[str, str]
+
+
+@dataclass
+class VariableGroup:
+    context: ProfileContext
+    metrics: dict[str, xr.Dataset]
+    variant: str
+    improvement_unit: str | None
+
+# ==========================================================
+# Configuration helpers
+# ==========================================================
+
+def get_profile_kwargs() -> tuple[dict, dict, dict]:
+    plot_kwargs = {
+        "plot_title": PLOT_TITLE,
+        "label_size": LABEL_SIZE,
+        "legend_ncol": LEGEND_NCOL,
+        "legend_size": LEGEND_SIZE,
+        "tick_size": TICK_SIZE,
+        "title_size": TITLE_SIZE,
+        "title_strftime": TITLE_STRFTIME,
+        "dpi": DPI,
+        "figsize": FIGSIZE,
+        "legend_separate": PLOT_LEGEND_SEPARATE,
+        "metric_agg_mode": METRIC_AGG_MODE,
+        "variable_name_type": VARIABLE_NAME_TYPE,
+    }
+
+    profile_kwargs = {
+        **plot_kwargs,
+        # Physical ensemble
+        "realization_dim": "realization",
+        "physical_spread": PHYSICAL_SPREAD if PLOT_PHYSICAL_SPREAD else None,
+        "physical_member_alpha": PHYSICAL_MEMBER_ALPHA,
+        "physical_member_linewidth": PHYSICAL_MEMBER_LINEWIDTH,
+        "physical_member_linestyle": PHYSICAL_MEMBER_LINESTYLE,
+        # Neural ensemble
+        "neural_spread": NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
+        "neural_spread_alpha": NEURAL_SPREAD_ALPHA,
+        "plot_neural_members": PLOT_NEURAL_MEMBERS,
+        "neural_member_alpha": NEURAL_MEMBER_ALPHA,
+        "neural_member_linewidth": NEURAL_MEMBER_LINEWIDTH,
+        "neural_member_linestyle": NEURAL_MEMBER_LINESTYLE,
+        # Common styling
+        "profile_band_bounds": PROFILE_BAND_BOUNDS,
+        "profile_band_alpha": PROFILE_BAND_ALPHA,
+        "profile_linewidth": PROFILE_LINEWIDTH,
+    }
+
+    combined_profile_kwargs = {
+        **profile_kwargs,
+        "profile_markers": True,
+    }
+
+    return plot_kwargs, profile_kwargs, combined_profile_kwargs
+
+
+def get_comparison_style(settings: Sequence[Settings]) -> ComparisonStyle:
+    if COMPARISON_LABELS is None:
+        fields = {
+            name: short
+            for name, short in COMPARISON_LABEL_FIELDS.items()
+            if len({str(getattr(s, name)) for s in settings}) > 1
+        }
+        descriptions = []
+        for s in settings:
+            parts = []
+            for name, short in fields.items():
+                value = getattr(s, name)
+                if value is False:
+                    continue
+                if value is True:
+                    parts.append(short or name)
+                else:
+                    parts.append(f"{short}={value}" if short else str(value))
+
+            n = COMPARISON_LABEL_FIELDS_PER_LINE
+            if n < 1:
+                raise ValueError("COMPARISON_LABEL_FIELDS_PER_LINE must be positive.")
+            descriptions.append(
+                "\n".join(
+                    ", ".join(parts[i:i + n])
+                    for i in range(0, len(parts), n)
+                ) or "Default"
+            )
+    else:
+        descriptions = list(COMPARISON_LABELS)
+
+    if len(settings) != len(descriptions):
+        raise ValueError("Number of experiments and labels differ.")
+    if len(set(descriptions)) != len(descriptions):
+        raise ValueError("Comparison labels are not unique.")
+
+    labels = (
+        [str(i) for i in range(1, len(settings) + 1)]
+        if COMPARISON_LABEL_USE_INDEX
+        else descriptions
+    )
+    if set(labels) & {"fc", "clim-fc", "mlfc"}:
+        raise ValueError("Experiment labels cannot be reserved model names.")
+
+    descriptions_by_index = (
+        dict(zip(labels, descriptions, strict=True))
+        if COMPARISON_LABEL_USE_INDEX else {}
+    )
+    colors = plt.get_cmap("tab20").resampled(len(labels))
+    comparison_colors = (
+        COMPARISON_COLORS
+        if COMPARISON_COLORS is not None
+        else {
+            **{model: MODEL_COLORS[model] for model in ("fc", "clim-fc")},
+            **{label: colors(i) for i, label in enumerate(labels)},
+        }
+    )
+    return ComparisonStyle(
+        labels={s.exp_dir: label for s, label in zip(settings, labels, strict=True)},
+        colors=comparison_colors,
+        linestyles={
             model: "--" if model in {"fc", "clim-fc"} else "-"
             for model in comparison_colors
-        }
+        },
+        descriptions=descriptions_by_index,
+    )
 
-        combined_profile_kwargs["legend_descriptions"] = comparison_descriptions_by_index
+
+def get_requested_periods(clim_period: ClimPeriod) -> tuple[str, ...]:
+    if PERIODS_REQUESTED is not None:
+        if not PERIODS_REQUESTED:
+            raise ValueError("PERIODS_REQUESTED cannot be empty.")
+        return tuple(PERIODS_REQUESTED)
+
+    need_individual_periods = any((
+        PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES,
+        PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES,
+        PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES,
+    ))
+    periods = ["all"]
+    if need_individual_periods:
+        if clim_period != ClimPeriod.MONTH:
+            raise ValueError(
+                f"Automatic period selection not implemented for {clim_period}. "
+                "Set PERIODS_REQUESTED explicitly."
+            )
+        periods.extend(f"{month:02d}" for month in range(1, 13))
+
+    return tuple(periods)
+
+# ==========================================================
+# Evaluation timestamp selection
+# ==========================================================
+
+def filter_evaluation_times(
+    times: pd.DatetimeIndex,
+    time_range: tuple[str, str] | None,
+) -> pd.DatetimeIndex:
+    if time_range is None:
+        return times
+
+    start, end = map(pd.Timestamp, time_range)
+    if end < start:
+        raise ValueError(f"Invalid time range: {time_range}")
+
+    # Date-only end bounds include the whole day, like xarray time slicing.
+    if len(time_range[1]) == 10:
+        return times[(times >= start) & (times < end + pd.Timedelta(days=1))]
+
+    return times[(times >= start) & (times <= end)]
 
 
-    # ==========================================================
-    # Common evaluation timestamps across experiments
-    # ==========================================================
+def get_evaluation_times(s: Settings) -> pd.DatetimeIndex | None:
+    if INFERENCE_PERIOD is None:
+        paths = [getattr(s, f"output_mlfc_{split}") for split in SPLIT_RANGE]
+        inference_range = None
+    else:
+        try:
+            inference_range, path = resolve_inference_selection(
+                s,
+                INFERENCE_PERIOD,
+                INFERENCE_PERIOD,
+            )
+        except FileNotFoundError as err:
+            print(f"Skipping incomplete experiment {s.output_name}: {err}")
+            return None
+        if path is None:
+            raise RuntimeError("Inference selection did not resolve a prediction store.")
+        paths = [path]
 
-    if (
+    missing = [str(path) for path in paths if not path.exists()]
+    if missing:
+        print(
+            f"Skipping incomplete experiment {s.output_name}: "
+            f"missing {', '.join(missing)}"
+        )
+        return None
+
+    available_times: pd.DatetimeIndex | None = None
+    for path in paths:
+        with xr.open_zarr(path, consolidated=False) as ds:
+            split_times = pd.DatetimeIndex(ds.indexes["time"])
+
+        if not split_times.is_unique or split_times.hasnans:
+            raise ValueError(f"Invalid evaluation timestamps in {path}.")
+
+        if available_times is not None:
+            overlap = available_times.intersection(split_times)
+            if len(overlap):
+                raise ValueError(f"Overlapping corrected forecast timestamps in {path}.")
+            available_times = available_times.union(split_times)
+        else:
+            available_times = split_times
+
+    if available_times is None:
+        raise ValueError("No corrected forecast stores selected.")
+
+    available_times = filter_evaluation_times(available_times, inference_range)
+    available_times = filter_evaluation_times(available_times, TIME_RANGE)
+    if available_times.empty:
+        raise ValueError(f"No evaluation timestamps for {s.output_name} in the requested range.")
+
+    return available_times.sort_values()
+
+
+def get_common_evaluation_times(
+    settings: Sequence[Settings],
+) -> tuple[list[Settings], pd.DatetimeIndex | None]:
+    if INFERENCE_PERIOD is None and (
         not SPLIT_RANGE
         or len(set(SPLIT_RANGE)) != len(SPLIT_RANGE)
         or not set(SPLIT_RANGE) <= {"train", "val", "test"}
     ):
-        raise ValueError(f"Invalid split_range={SPLIT_RANGE}")
+        raise ValueError(f"Invalid split range: {SPLIT_RANGE}")
 
-    split_paths = {
-        "train": "output_mlfc_train",
-        "val": "output_mlfc_val",
-        "test": "output_mlfc_test",
-    }
-
+    available_settings = []
     common_times = None
-
     for s in settings:
-        if INFERENCE_PERIOD is None:
-            available_times = None
+        times = get_evaluation_times(s)
+        if times is None:
+            continue
+        available_settings.append(s)
+        common_times = times if common_times is None else common_times.intersection(times)
 
-            for split in SPLIT_RANGE:
-                path = getattr(s, split_paths[split])
+    if not available_settings:
+        return [], None
 
-                with xr.open_zarr(path, consolidated=False) as ds:
-                    split_times = ds.indexes["time"]
-
-                available_times = (
-                    split_times
-                    if available_times is None
-                    else available_times.union(split_times)
-                )
-
-        else:
-            inference_start, inference_end = INFERENCE_PERIOD
-
-            path = (
-                s.exp_dir
-                / "inference"
-                / f"{inference_start}_{inference_end}"
-                / "test_corrected.zarr"
-            )
-
-            with xr.open_zarr(path, consolidated=False) as ds:
-                available_times = ds.indexes["time"]
-
-        if TIME_RANGE is not None:
-            available_times = available_times[
-                (available_times >= TIME_RANGE[0])
-                & (available_times <= TIME_RANGE[1])
-            ]
-
-        common_times = (
-            available_times
-            if common_times is None
-            else common_times.intersection(available_times)
-        )
-
-    if common_times is None or len(common_times) == 0:
-        raise ValueError(
-            "No common evaluation timestamps across experiments."
-        )
+    if common_times is None or common_times.empty:
+        raise ValueError("No common evaluation timestamps across experiments.")
 
     common_times = common_times.sort_values()
-
     print(
-        f"Common evaluation period: "
-        f"{common_times[0]} to {common_times[-1]} "
+        f"Common evaluation period: {common_times[0]} to {common_times[-1]} "
         f"({len(common_times)} samples)"
     )
+    return available_settings, common_times
 
-    # Add auxiliary metrics required for improvement representations
-    # e.g. standard deviation for normalized improvements
-    metrics_to_compute = get_required_improvement_metrics(
-        list(METRICS),
-    )
+# ==========================================================
+# Profile calculation
+# ==========================================================
 
-    # ==========================================================
-    # Requested periods
-    # ==========================================================
+def calculate_profile_metrics(
+    s: Settings,
+    datasets: MetricDatasets,
+    *,
+    metrics: Sequence[str],
+    context: ProfileContext,
+) -> tuple[dict[str, xr.Dataset], dict[str, xr.Dataset], dict[str, xr.Dataset]]:
+    """Keep both aggregated profiles and the local fields used for improvement."""
+    deterministic_metrics = [metric for metric in metrics if is_deterministic(metric)]
+    probabilistic_metrics = [metric for metric in metrics if is_probabilistic(metric)]
 
-    if PERIODS_REQUESTED is None:
+    metrics_by_model: dict[str, xr.Dataset] = {}
+    metric_fields_by_model: dict[str, xr.Dataset] = {}
+    members_by_model: dict[str, xr.Dataset] = {}
 
-        need_individual_periods = any((
-            PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES,
-            PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES,
-            PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES,
-        ))
-
-        periods_requested = ["all"]
-
-        if need_individual_periods:
-            if CLIM_PERIOD == ClimPeriod.MONTH:
-                periods_requested += [
-                    f"{month:02d}" for month in range(1, 13)
-                ]
-            else:
-                raise ValueError(f"Automatic period selection not implemented for {CLIM_PERIOD}")
-
-    else:
-        periods_requested = list(PERIODS_REQUESTED)
-
-    # ==========================================================
-    # Combined-experiment storage
-    # ==========================================================
-
-    # Grouping dicts contain everything that must be common for curves to share one lead-time axis
-
-    # Groups across experiments
-    combined_groups = defaultdict(
-        lambda: {
-            "fc": None,
-            "fc_fields": None,
-            "fc_members": None,
-            "clim-fc": None,
-            "clim-fc_fields": None,
-            "clim-fc_members": None,
-            "mlfc": [],
-            "mlfc_fields": [],
-            "mlfc_members": [],
-            "spatial_reference": None,
-            "labels": [],
-            "settings": [],
-            "valid_time_range": None,
-            "valid_lat_range": None,
-            "valid_lon_range": None,
-            "period_dim": None,
-            "leadtime_agg_coord": None,
+    leadtime_windows = s.seasonal_leadtime_windows
+    if LEADTIME_AGG_MODE != "single":
+        leadtime_windows = {
+            name: leads for name, leads in (leadtime_windows or {}).items()
+            if set(leads) <= set(context.leadtimes)
         }
-    )
+        if not leadtime_windows:
+            raise ValueError("No complete seasonal window in selected leadtimes.")
 
-    # Groups across variables
-    combined_variable_groups = defaultdict(
-        lambda: {
-            "metrics": {},
-            "valid_time_range": None,
-            "valid_lat_range": None,
-            "valid_lon_range": None,
-            "period_dim": None,
-            "leadtime_agg_coord": None,
-            "variant": "absolute",
-            "improvement_unit": None,
+    for model, ds in datasets.models.items():
+        print(f"Get {model} profile metrics")
+        metric_kwargs = {
+            "an": datasets.an,
+            "fc": ds,
+            "var": s.var_fc,
+            "leadtime_windows": leadtime_windows,
+            "an_clim": datasets.an_clim,
+            "fc_clim": datasets.climatologies[model],
+            "metric_agg_mode": METRIC_AGG_MODE,
+            "leadtime_agg_mode": LEADTIME_AGG_MODE,
+            "leadtime_agg_coord": context.leadtime_dim,
+            "clim_period": context.clim_period,
+            "period_reference": PERIOD_REFERENCE,
+            "period_dim": context.period_dim,
+            "periods_requested": context.periods_requested,
+            "leadtime_unit": context.leadtime_unit,
         }
+
+        metric_parts = []
+        field_parts = []
+        for selected_metrics, realization_agg in (
+            (deterministic_metrics, True),
+            (probabilistic_metrics, False),
+        ):
+            if not selected_metrics:
+                continue
+            profile_part, field_part = get_scalar_metrics(
+                metrics=selected_metrics,
+                realization_agg=realization_agg,
+                **metric_kwargs,
+            )
+            metric_parts.append(profile_part)
+            field_parts.append(field_part)
+
+        if metric_parts:
+            metrics_by_model[model] = xr.merge(metric_parts)
+            metric_fields_by_model[model] = xr.merge(field_parts)
+
+        if (
+            (PLOT_PHYSICAL_MEMBERS or PLOT_PHYSICAL_SPREAD)
+            and deterministic_metrics
+            and datasets.realization_dim is not None
+            and datasets.realization_dim in ds.dims
+        ):
+            members_by_model[model], _ = get_scalar_metrics(
+                metrics=deterministic_metrics,
+                realization_agg=False,
+                **metric_kwargs,
+            )
+            if "neural_member" in members_by_model[model].dims:
+                members_by_model[model] = members_by_model[model].mean(
+                    "neural_member", skipna=True, keep_attrs=True,
+                )
+
+    if MATERIALIZE_ONCE:
+        with ProgressBar():
+            metrics_by_model = {
+                model: ds.compute() for model, ds in metrics_by_model.items()
+            }
+            metric_fields_by_model = {
+                model: ds.compute() for model, ds in metric_fields_by_model.items()
+            }
+            members_by_model = {
+                model: ds.compute() for model, ds in members_by_model.items()
+            }
+
+    return metrics_by_model, metric_fields_by_model, members_by_model
+
+
+def prepare_profiles(
+    s: Settings,
+    *,
+    common_times: pd.DatetimeIndex,
+    metrics: Sequence[str],
+    models: Sequence[ModelName],
+) -> ProfileData:
+    clim_period = s.clim_period if CLIM_PERIOD is None else CLIM_PERIOD
+    clim_period = ClimPeriod(clim_period)
+    if PERIOD_REFERENCE == "valid" and LEADTIME_AGG_MODE == "aggregated":
+        raise ValueError(
+            "Valid-time grouping requires 'single' or 'seasonal_window' leadtime aggregation."
+        )
+    if LEADTIME_AGG_MODE != "single" and not s.seasonal_leadtime_windows:
+        raise ValueError(f"No seasonal leadtime windows for {s.output_name}.")
+
+    # Keep date-only display ranges for the existing renderer and filenames.
+    valid_time_range = (
+        common_times[0].strftime("%Y-%m-%d"),
+        common_times[-1].strftime("%Y-%m-%d"),
+    )
+    # The inference selector validates the full store interval; the explicit
+    # common timestamp index then restricts all datasets to the same samples.
+    loading_time_range = (
+        INFERENCE_PERIOD if INFERENCE_PERIOD is not None else valid_time_range
+    )
+    datasets = prepare_metric_datasets(
+        s,
+        time_range=loading_time_range,
+        clim_time_range=CLIM_TIME_RANGE,
+        inference_period=INFERENCE_PERIOD,
+        leadtimes=LEADTIMES,
+        lat_range=LAT_RANGE,
+        lon_range=LON_RANGE,
+        clim_period=clim_period,
+        clim_rolling_window=CLIM_ROLLING_WINDOW,
+        interpolate=INTERPOLATE,
+        build_analysis=BUILD_ANALYSIS,
+        recalculate_climatology=RECALCULATE_CLIMATOLOGY,
+        models=models,
+        evaluation_times=common_times,
+        align_to_mlfc=True,
+    )
+    context = ProfileContext(
+        time_range=valid_time_range,
+        lat_range=tuple(datasets.lat_range) if datasets.lat_range is not None else None,
+        lon_range=tuple(datasets.lon_range) if datasets.lon_range is not None else None,
+        leadtimes=tuple(datasets.leadtimes),
+        leadtime_unit=datasets.leadtime_unit,
+        leadtime_dim=(
+            datasets.leadtime_dim if LEADTIME_AGG_MODE == "single" else "leadtime_seasonal"
+        ),
+        clim_period=clim_period,
+        period_dim=f"{PERIOD_REFERENCE}_{clim_period.value}",
+        periods_requested=get_requested_periods(clim_period),
     )
 
+    metrics_by_model, fields_by_model, members_by_model = calculate_profile_metrics(
+        s,
+        datasets,
+        metrics=metrics,
+        context=context,
+    )
+    return ProfileData(
+        s=s,
+        context=context,
+        an=datasets.an,
+        metrics=metrics_by_model,
+        fields=fields_by_model,
+        members=members_by_model,
+        clim_time_range=datasets.clim_time_range,
+    )
+
+
+def get_available_periods(
+    reference: xr.Dataset,
+    context: ProfileContext,
+) -> list[str]:
+    return [
+        str(value)
+        for value in reference[context.period_dim].values
+        if str(value) in context.periods_requested
+    ]
+
+# ==========================================================
+# Individual experiment profiles
+# ==========================================================
+
+def plot_individual_profiles(
+    data: ProfileData,
+    profile_kwargs: dict,
+) -> int:
+    if not data.metrics:
+        return 0
+
+    s = data.s
+    context = data.context
+    an = data.an
+    metrics_by_model = data.metrics
+    comparison_source_by_model = data.fields
+    members_by_model = data.members
+    period_dim = context.period_dim
+    leadtime_agg_coord = context.leadtime_dim
+    reference_ds = next(iter(metrics_by_model.values()))
+    available_periods = get_available_periods(reference_ds, context)
+    leadtime_profile_periods = available_periods if PLOT_INDIVIDUAL_LEADTIME_PROFILES else []
+    climatological_profile_leadtimes = (
+        get_climatological_profile_leadtimes(
+            reference_ds,
+            leadtime_dim=leadtime_agg_coord,
+            wanted_leadtimes=WANTED_CLIMATOLOGICAL_PROFILE_LEADTIMES,
+        )
+        if PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES else []
+    )
     n = 0
 
-    # ==========================================================
-    # Experiments
-    # ==========================================================
+    if (
+        PLOT_INDIVIDUAL_LEADTIME_PROFILES
+        or PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES
+    ):
 
-    for s in settings:
+        # ==================================================
+        # Absolute profiles
+        # ==================================================
 
-        # ------------------------------------------------------
-        # Time range
-        # ------------------------------------------------------
-
-        valid_time_range = (
-            common_times[0].strftime("%Y-%m-%d"),
-            common_times[-1].strftime("%Y-%m-%d"),
+        available_models = tuple(
+            model
+            for model in PLOT_MODELS
+            if model in metrics_by_model
         )
-
-        if INFERENCE_PERIOD is None:
-            mlfc_path = None
-        else:
-            inference_start, inference_end = INFERENCE_PERIOD
-
-            mlfc_path = (
-                s.exp_dir
-                / "inference"
-                / f"{inference_start}_{inference_end}"
-                / "test_corrected.zarr"
-            )
-
-
-        # Climatology time range
-        if CLIM_TIME_RANGE == "train":
-            valid_clim_time_range = (s.train_start, s.train_end)
-        elif CLIM_TIME_RANGE == "val":
-            valid_clim_time_range = (s.val_start, s.val_end)
-        elif CLIM_TIME_RANGE == "test":
-            valid_clim_time_range = (s.test_start, s.test_end)
-        elif CLIM_TIME_RANGE == "train_val":
-            valid_clim_time_range = (s.train_start, s.val_end)
-        elif CLIM_TIME_RANGE == "full":
-            valid_clim_time_range = (s.train_start, s.test_end)
-        elif isinstance(CLIM_TIME_RANGE, tuple):
-            valid_clim_time_range = CLIM_TIME_RANGE
-        else:
-            raise ValueError(f"Invalid CLIM_TIME_RANGE={CLIM_TIME_RANGE!r}")
-
-        # ------------------------------------------------------
-        # Spatial range
-        # ------------------------------------------------------
-
-        lat_lon = (
-            list(s.region.values())
-            if s.region is not None
-            else [None, None]
-        )
-
-        valid_lat_range = (
-            lat_lon[0]
-            if LAT_RANGE is None
-            else LAT_RANGE
-        )
-
-        valid_lon_range = (
-            lat_lon[1]
-            if LON_RANGE is None
-            else LON_RANGE
-        )
-
-        # ------------------------------------------------------
-        # Dimension names
-        # ------------------------------------------------------
-
-        leadtime_agg_coord = (
-            "leadtime"
-            if LEADTIME_AGG_MODE == "single"
-            else "leadtime_seasonal"
-        )
-
-        period_dim = f"{PERIOD_REFERENCE}_{CLIM_PERIOD.value}"
-
-        print(
-            f"Generate {LEADTIME_AGG_MODE} profiles "
-            f"for {(s.var_an, s.var_fc)} in {s.region_name} "
-            f"(lon={valid_lon_range}, lat={valid_lat_range})"
-        )
-
-        # ------------------------------------------------------
-        # Data
-        # ------------------------------------------------------
-
-        fc, an, mlfc = get_and_subset_datasets(
-            s,
-            leadtime_units=LEADTIME_UNITS,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_time_range,
-            interpolate=INTERPOLATE,
-            mlfc_path=mlfc_path,
-        )
-
-        fc = fc.sel(time=common_times)
-        an = an.sel(time=common_times)
-        mlfc = mlfc.sel(time=common_times)
-
-        mlfc = mlfc.assign_coords(
-            leadtime=s.leadtimes
-        )
-
-        # ------------------------------------------------------
-        # Climatologies
-        # ------------------------------------------------------
-
-        fc_clim, an_clim, mlfc_clim = (
-            calculate_save_and_subset_climatologies(
-                s,
-                leadtime_units=LEADTIME_UNITS,
-                force=RECALCULATE_CLIMATOLOGY,
-                clim_period=CLIM_PERIOD,
-                rolling_window=CLIM_ROLLING_WINDOW,
-                rolling_center=True,
-                rolling_min_periods=1,
-                lat_range=valid_lat_range,
-                lon_range=valid_lon_range,
-                time_range=valid_clim_time_range,
-                time_start=None,
-                interpolate=INTERPOLATE,
-                engine="zarr",
-                build_analysis=BUILD_ANALYSIS,
-                coord_rename_fc=None,
-                coord_rename_an=None,
-            )
-        )
-
-        if mlfc_clim is not None:
-            mlfc_clim = mlfc_clim.assign_coords(
-                leadtime=s.leadtimes
-            )
-
-        # ------------------------------------------------------
-        # Leadtime subset
-        # ------------------------------------------------------
-
-        leadtime_dim = fc.earthml.guessed_dims.leadtime
-
-        fc = fc.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        an = an.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        fc_clim = fc_clim.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        an_clim = an_clim.sel(
-            {leadtime_dim: s.leadtimes}
-        )
-
-        # ------------------------------------------------------
-        # Climatology-corrected forecast
-        # ------------------------------------------------------
-
-        fc_clim_da = stack_hour_clim(
-            fc_clim[s.var_fc],
-            CLIM_PERIOD,
-        )
-
-        an_clim_da = stack_hour_clim(
-            an_clim[s.var_an],
-            CLIM_PERIOD,
-        )
-
-        fc_anom_da = (
-            groupby_period(
-                fc[s.var_fc],
-                fc.earthml.guessed_dims.time,
-                CLIM_PERIOD,
-            )
-            - fc_clim_da
-        )
-
-        clim_fc = (
-            groupby_period(
-                fc_anom_da,
-                fc.earthml.guessed_dims.time,
-                CLIM_PERIOD,
-            )
-            + an_clim_da
-        ).to_dataset(
-            name=s.var_fc
-        )
-
-
-        # ------------------------------------------------------
-        # Climatology realization handling
-        # ------------------------------------------------------
-
-        an_clim_for_fc = an_clim
-
-        realization_dim = (
-            fc.earthml.guessed_dims.realization
-        )
-
-        if (
-            realization_dim is not None
-            and realization_dim in fc.dims
-            and realization_dim not in an_clim_for_fc.dims
-        ):
-            an_clim_for_fc = (
-                an_clim_for_fc.expand_dims(
-                    {
-                        realization_dim:
-                            fc[realization_dim]
-                    }
-                )
-            )
-
-        # ------------------------------------------------------
-        # Available models
-        # ------------------------------------------------------
-
-        datasets = {
-            "fc": (
-                fc,
-                fc_clim,
-            ),
-            "mlfc": (
-                mlfc,
-                mlfc_clim,
-            ),
-        }
-
-        plot_combined_variables = (
-            PLOT_COMBINED_VARIABLE_LEADTIME_PROFILES
-            or PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES
-        )
-
-        need_clim_fc = (
-            "clim-fc" in PLOT_MODELS
-            or any(
-                "clim-fc" in comparison
-                for comparison in MODEL_COMPARISONS
-            )
-            or (
-                plot_combined_variables
-                and COMBINED_VARIABLE_SOURCE == "clim-fc"
-            )
-        )
-
-        if need_clim_fc:
-            datasets["clim-fc"] = (
-                clim_fc,
-                an_clim_for_fc,
-            )
-
-        # ------------------------------------------------------
-        # Metrics to compute
-        # ------------------------------------------------------
-
-        deterministic_metrics = [
+        available_metrics = [
             metric
-            for metric in metrics_to_compute
-            if is_deterministic(metric)
-        ]
-
-        probabilistic_metrics = [
-            metric
-            for metric in metrics_to_compute
-            if is_probabilistic(metric)
-        ]
-
-
-        metrics_by_model: dict[
-            str,
-            xr.Dataset,
-        ] = {}
-
-        metric_fields_by_model: dict[
-            str,
-            xr.Dataset,
-        ] = {}
-
-        members_by_model: dict[
-            str,
-            xr.Dataset,
-        ] = {}
-
-        # ------------------------------------------------------
-        # Compute metrics
-        # ------------------------------------------------------
-
-        for model, (
-            ds,
-            ds_clim,
-        ) in datasets.items():
-
-            if ds is None or ds_clim is None:
-                continue
-
-            print(
-                f"Get {model} profile metrics"
-            )
-
-            metric_kwargs = dict(
-                an=an,
-                fc=ds,
-                var=s.var_fc,
-                leadtime_windows=s.seasonal_leadtime_windows,
-                an_clim=an_clim,
-                fc_clim=ds_clim,
-                metric_agg_mode=METRIC_AGG_MODE,
-                leadtime_agg_mode=LEADTIME_AGG_MODE,
-                leadtime_agg_coord=leadtime_agg_coord,
-                clim_period=CLIM_PERIOD,
-                period_reference=PERIOD_REFERENCE,
-                period_dim=period_dim,
-                periods_requested=periods_requested,
-                leadtime_unit=LEADTIME_UNITS,
-            )
-
-            metric_parts = []
-            metric_field_parts = []
-
-            # --------------------------------------------------
-            # Deterministic / ensemble-mean metrics
-            # --------------------------------------------------
-
-            if deterministic_metrics:
-                profile_part, field_part = get_scalar_metrics(
-                    metrics=deterministic_metrics,
-                    realization_agg=True,
-                    **metric_kwargs,
-                )
-
-                metric_parts.append(profile_part)
-                metric_field_parts.append(field_part)
-
-            # --------------------------------------------------
-            # Probabilistic metrics
-            # --------------------------------------------------
-
-            if probabilistic_metrics:
-                profile_part, field_part = get_scalar_metrics(
-                    metrics=probabilistic_metrics,
-                    realization_agg=False,
-                    **metric_kwargs,
-                )
-
-                metric_parts.append(profile_part)
-                metric_field_parts.append(field_part)
-
-            if metric_parts:
-                metrics_by_model[model] = xr.merge(
-                    metric_parts
-                )
-
-                metric_fields_by_model[model] = xr.merge(
-                    metric_field_parts
-                )
-
-            # --------------------------------------------------
-            # Individual-member deterministic metrics
-            # --------------------------------------------------
-
+            for metric in METRICS
             if (
-                (PLOT_PHYSICAL_MEMBERS or PLOT_PHYSICAL_SPREAD)
-                and deterministic_metrics
-            ):
-                member_profiles, _ = get_scalar_metrics(
-                    metrics=deterministic_metrics,
-                    realization_agg=False,
-                    **metric_kwargs,
-                )
-
-                members_by_model[model] = member_profiles
-
-        if not metrics_by_model:
-            print(
-                f"No metrics available for "
-                f"{s.output_name}"
-            )
-            continue
-
-        # ------------------------------------------------------
-        # Optional materialization
-        # ------------------------------------------------------
-
-        if MATERIALIZE_ONCE:
-            with ProgressBar():
-
-                metrics_by_model = {
-                    model: ds.compute()
-                    for model, ds
-                    in metrics_by_model.items()
-                }
-
-                metric_fields_by_model = {
-                    model: ds.compute()
-                    for model, ds
-                    in metric_fields_by_model.items()
-                }
-
-                members_by_model = {
-                    model: ds.compute()
-                    for model, ds
-                    in members_by_model.items()
-                }
-
-        comparison_source_by_model = metric_fields_by_model
-
-        # ------------------------------------------------------
-        # Available periods
-        # ------------------------------------------------------
-
-        reference_ds = next(
-            iter(metrics_by_model.values())
-        )
-
-        available_periods = [
-            str(value)
-            for value in reference_ds[
-                period_dim
-            ].values
-            if str(value) in periods_requested
-        ]
-
-        leadtime_profile_periods = (
-            available_periods
-            if PLOT_INDIVIDUAL_LEADTIME_PROFILES
-            else []
-        )
-
-        climatological_profile_leadtimes = (
-            get_climatological_profile_leadtimes(
-                reference_ds,
-                leadtime_dim=leadtime_agg_coord,
-                wanted_leadtimes=(
-                    WANTED_CLIMATOLOGICAL_PROFILE_LEADTIMES
-                ),
-            )
-            if PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES
-            else []
-        )
-
-        # ------------------------------------------------------
-        # Individual experiment plots
-        # ------------------------------------------------------
-
-        if (
-            PLOT_INDIVIDUAL_LEADTIME_PROFILES
-            or PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES
-        ):
-
-            # ==================================================
-            # Absolute profiles
-            # ==================================================
-
-            available_models = tuple(
-                model
-                for model in PLOT_MODELS
-                if model in metrics_by_model
-            )
-            available_metrics = [
-                metric
-                for metric in METRICS
-                if (
-                    metric != "rank_histogram"
-                    and all(
-                        metric
-                        in metrics_by_model[
-                            model
-                        ]
-                        for model
-                        in available_models
-                    )
-                )
-            ]
-
-            print(
-                f"Plotting absolute metric profiles "
-                f"{available_metrics} "
-                f"for periods {available_periods} "
-                f"for exp {s.output_name}"
-            )
-
-            for metric in available_metrics:
-
-                das = [
-                    metrics_by_model[
+                available_models
+                and metric != "rank_histogram"
+                and all(
+                    metric
+                    in metrics_by_model[
                         model
-                    ][metric]
+                    ]
                     for model
                     in available_models
-                ]
+                )
+            )
+        ]
 
-                das_member = []
+        print(
+            f"Plotting absolute metric profiles "
+            f"{available_metrics} "
+            f"for periods {available_periods} "
+            f"for exp {s.output_name}"
+        )
 
-                for model in available_models:
-                    member_ds = (
-                        members_by_model.get(
-                            model
-                        )
+        for metric in available_metrics:
+
+            das = [
+                metrics_by_model[
+                    model
+                ][metric]
+                for model
+                in available_models
+            ]
+
+            das_member = []
+
+            for model in available_models:
+                member_ds = (
+                    members_by_model.get(
+                        model
                     )
-
-                    if (
-                        member_ds is not None
-                        and metric in member_ds
-                    ):
-                        das_member.append(
-                            member_ds[metric]
-                        )
-
-                    else:
-                        das_member.append(None)
-
-                # Improvement overlay in absolute plots
-                difference_da = None
+                )
 
                 if (
-                    PLOT_LEADTIME_DIFFERENCE
-                    and leadtime_profile_periods
-                    and {"fc", "mlfc"} <= set(available_models)
+                    member_ds is not None
+                    and metric in member_ds
                 ):
-                    improvements = get_aggregated_metric_improvements(
-                        comparison_source_by_model["fc"],
-                        comparison_source_by_model["mlfc"],
-                        metric=metric,
-                        baseline_model="fc",
-                        target_model="mlfc",
-                        an=an,
-                        metric_agg_mode=METRIC_AGG_MODE,
-                        improvement_agg_mode=IMPROVEMENT_AGG_MODE,
-                        improvement_statistics=("value",),
+                    das_member.append(
+                        member_ds[metric]
                     )
 
-                    difference_da = next(
-                        (
-                            da.rename(name)
-                            for name, da in improvements.items()
-                            if get_improvement_variant(name) == LEADTIME_DIFFERENCE_MODE
-                        ),
-                        None,
-                    )
+                else:
+                    das_member.append(None)
 
-                for period_value in leadtime_profile_periods:
+            # Improvement overlay in absolute plots
+            difference_da = None
+
+            if (
+                PLOT_LEADTIME_DIFFERENCE
+                and leadtime_profile_periods
+                and {"fc", "mlfc"} <= set(available_models)
+            ):
+                improvements = get_aggregated_metric_improvements(
+                    comparison_source_by_model["fc"],
+                    comparison_source_by_model["mlfc"],
+                    metric=metric,
+                    baseline_model="fc",
+                    target_model="mlfc",
+                    an=an,
+                    metric_agg_mode=METRIC_AGG_MODE,
+                    improvement_agg_mode=IMPROVEMENT_AGG_MODE,
+                    improvement_statistics=("value",),
+                )
+
+                difference_da = next(
+                    (
+                        da.rename(name)
+                        for name, da in improvements.items()
+                        if get_improvement_variant(name) == LEADTIME_DIFFERENCE_MODE
+                    ),
+                    None,
+                )
+
+            for period_value in leadtime_profile_periods:
+
+                common_path = (
+                    Path("profiles")
+                    / "absolute"
+                    / safe_label(period_dim)
+                    / safe_label(
+                        period_value
+                    )
+                    / (
+                        f"time_"
+                        f"{safe_label(context.time_range)}"
+                        f"_lat_"
+                        f"{safe_label(context.lat_range)}"
+                        f"_lon_"
+                        f"{safe_label(context.lon_range)}"
+                    )
+                    / metric
+                    / METRIC_AGG_MODE
+                    / IMPROVEMENT_AGG_MODE
+                )
+
+                difference_suffix = (
+                    f"_{LEADTIME_DIFFERENCE_MODE}"
+                    if difference_da is not None
+                    else ""
+                )
+
+                filename = (
+                    f"{s.var_fc}_"
+                    f"{metric}_"
+                    f"{LEADTIME_AGG_MODE}lt"
+                    f"{difference_suffix}.png"
+                )
+
+                out_file = (
+                    s.plot_dir
+                    / common_path
+                    / filename
+                )
+
+                if (
+                    out_file.exists()
+                    and not REGENERATE_PLOTS
+                ):
+                    continue
+
+                print(f"Saving profile {out_file}")
+
+                plot_metric_profile(
+                    das=das,
+                    var=s.var_fc,
+                    metric=metric,
+                    select_value=period_value,
+                    models=available_models,
+                    labels=tuple(
+                        MODEL_LABELS.get(model, model)
+                        for model in available_models
+                    ),
+                    model_colors=MODEL_COLORS,
+                    model_linestyles=MODEL_LINESTYLES,
+                    out_file=out_file,
+                    time_range=context.time_range,
+                    das_member=das_member,
+                    profile_dim=leadtime_agg_coord,
+                    profile_label=context.leadtime_label,
+                    select_dim=period_dim,
+                    select_unit=context.clim_period.value,
+                    plot_single_members=PLOT_PHYSICAL_MEMBERS,
+                    plot_legend=PLOT_LEGEND,
+                    ylim=get_profile_ylim(
+                        PROFILE_YLIMS,
+                        metric,
+                        variant="absolute",
+                    ),
+                    difference_da=difference_da,
+                    difference_color=LEADTIME_DIFFERENCE_COLOR,
+                    difference_linestyle=LEADTIME_DIFFERENCE_LINESTYLE,
+                    difference_linewidth=LEADTIME_DIFFERENCE_LINEWIDTH,
+                    difference_ylim=get_profile_ylim(
+                        PROFILE_YLIMS,
+                        metric,
+                        variant=LEADTIME_DIFFERENCE_MODE,
+                    ),
+                    **profile_kwargs,
+                )
+
+                n += 1
+
+            # ----------------------------------------------
+            # Climatological-period profile
+            # ----------------------------------------------
+
+            if PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES:
+                climatological_das = [
+                    prepare_climatological_profile_da(
+                        da,
+                        period_dim=period_dim,
+                        clim_period=context.clim_period,
+                    )
+                    for da in das
+                ]
+
+                climatological_das_member = [
+                    prepare_climatological_profile_da(
+                        da,
+                        period_dim=period_dim,
+                        clim_period=context.clim_period,
+                    )
+                    for da in das_member
+                ]
+
+                leadtime_groups = (
+                    [climatological_profile_leadtimes]
+                    if COMBINE_CLIMATOLOGICAL_PROFILE_LEADTIMES
+                    else [
+                        [lead_value]
+                        for lead_value in climatological_profile_leadtimes
+                    ]
+                )
+
+                for lead_values in leadtime_groups:
+                    if not lead_values:
+                        continue
+
+                    combined = len(lead_values) > 1
+
+                    leadtime_label = (
+                        "all_leadtimes"
+                        if combined
+                        else f"leadtime_{safe_label(lead_values[0])}"
+                    )
 
                     common_path = (
                         Path("profiles")
+                        / "climatology"
                         / "absolute"
-                        / safe_label(period_dim)
-                        / safe_label(
-                            period_value
-                        )
+                        / leadtime_label
                         / (
                             f"time_"
-                            f"{safe_label(valid_time_range)}"
+                            f"{safe_label(context.time_range)}"
                             f"_lat_"
-                            f"{safe_label(valid_lat_range)}"
+                            f"{safe_label(context.lat_range)}"
                             f"_lon_"
-                            f"{safe_label(valid_lon_range)}"
+                            f"{safe_label(context.lon_range)}"
                         )
                         / metric
                         / METRIC_AGG_MODE
                         / IMPROVEMENT_AGG_MODE
                     )
 
-                    difference_suffix = (
-                        f"_{LEADTIME_DIFFERENCE_MODE}"
-                        if difference_da is not None
-                        else ""
-                    )
-
                     filename = (
                         f"{s.var_fc}_"
                         f"{metric}_"
-                        f"{LEADTIME_AGG_MODE}lt"
-                        f"{difference_suffix}.png"
+                        f"{safe_label(period_dim)}_"
+                        f"{leadtime_label}.png"
                     )
 
                     out_file = (
@@ -1711,102 +1484,158 @@ def main() -> None:
                     ):
                         continue
 
-                    print(f"Saving profile {out_file}")
+                    print(f"Saving climatological profile {out_file}")
 
-                    plot_profile(
-                        das=das,
+                    plot_das = climatological_das
+                    plot_models_current = available_models
+                    plot_labels_current = tuple(
+                        MODEL_LABELS.get(model, model)
+                        for model in available_models
+                    )
+                    plot_das_member = climatological_das_member
+                    plot_colors = MODEL_COLORS
+                    plot_linestyles = MODEL_LINESTYLES
+                    plot_select_dim = leadtime_agg_coord
+                    plot_select_value = lead_values[0]
+                    plot_select_unit = context.leadtime_unit.value
+
+                    if combined:
+                        (
+                            plot_das,
+                            plot_models_current,
+                            plot_labels_current,
+                            plot_das_member,
+                            plot_colors,
+                            plot_linestyles,
+                        ) = expand_climatological_leadtimes(
+                            climatological_das,
+                            available_models,
+                            lead_values,
+                            leadtime_dim=leadtime_agg_coord,
+                            leadtime_unit=context.leadtime_unit.value,
+                            color_mode=CLIMATOLOGICAL_LEADTIME_COLORS,
+                            labels=plot_labels_current,
+                            das_member=climatological_das_member,
+                            model_colors=MODEL_COLORS,
+                            model_linestyles=(
+                                CLIMATOLOGICAL_MODEL_LINESTYLES
+                                if CLIMATOLOGICAL_LEADTIME_COLORS == "colors"
+                                else MODEL_LINESTYLES
+                            ),
+                        )
+
+                        plot_select_dim = None
+                        plot_select_value = "all"
+                        plot_select_unit = None
+
+                    plot_metric_profile(
+                        das=plot_das,
                         var=s.var_fc,
                         metric=metric,
-                        select_value=period_value,
-                        models=available_models,
-                        labels=tuple(
-                            MODEL_LABELS.get(model, model)
-                            for model in available_models
-                        ),
-                        model_colors=MODEL_COLORS,
-                        model_linestyles=MODEL_LINESTYLES,
+                        models=plot_models_current,
+                        labels=plot_labels_current,
                         out_file=out_file,
-                        time_range=valid_time_range,
-                        das_member=das_member,
-                        profile_dim=leadtime_agg_coord,
-                        profile_label=LEADTIME_PROFILE_LABEL,
-                        select_dim=period_dim,
-                        select_unit=CLIM_PERIOD.value,
+                        time_range=context.time_range,
+                        das_member=plot_das_member,
+                        profile_dim=period_dim,
+                        profile_label=context.period_label,
+                        select_dim=plot_select_dim,
+                        select_value=plot_select_value,
+                        select_unit=plot_select_unit,
                         plot_single_members=PLOT_PHYSICAL_MEMBERS,
                         plot_legend=PLOT_LEGEND,
+                        model_colors=plot_colors,
+                        model_linestyles=plot_linestyles,
                         ylim=get_profile_ylim(
                             PROFILE_YLIMS,
                             metric,
                             variant="absolute",
-                        ),
-                        difference_da=difference_da,
-                        difference_color=LEADTIME_DIFFERENCE_COLOR,
-                        difference_linestyle=LEADTIME_DIFFERENCE_LINESTYLE,
-                        difference_linewidth=LEADTIME_DIFFERENCE_LINEWIDTH,
-                        difference_ylim=get_profile_ylim(
-                            PROFILE_YLIMS,
-                            metric,
-                            variant=LEADTIME_DIFFERENCE_MODE,
                         ),
                         **profile_kwargs,
                     )
 
                     n += 1
 
-                # ----------------------------------------------
-                # Climatological-period profile
-                # ----------------------------------------------
+        # ==================================================
+        # Model-comparison profiles
+        # ==================================================
 
-                if PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES:
-                    climatological_das = [
-                        prepare_climatological_profile_da(
-                            da,
-                            period_dim=period_dim,
-                            clim_period=CLIM_PERIOD,
-                        )
-                        for da in das
-                    ]
+        for (
+            baseline_model,
+            target_model,
+        ) in MODEL_COMPARISONS:
 
-                    climatological_das_member = [
-                        prepare_climatological_profile_da(
-                            da,
-                            period_dim=period_dim,
-                            clim_period=CLIM_PERIOD,
-                        )
-                        for da in das_member
-                    ]
+            if (
+                baseline_model
+                not in metrics_by_model
+            ):
+                continue
 
-                    leadtime_groups = (
-                        [climatological_profile_leadtimes]
-                        if COMBINE_CLIMATOLOGICAL_PROFILE_LEADTIMES
-                        else [
-                            [lead_value]
-                            for lead_value in climatological_profile_leadtimes
-                        ]
+            if (
+                target_model
+                not in metrics_by_model
+            ):
+                continue
+
+            baseline_ds = comparison_source_by_model[baseline_model]
+            target_ds = comparison_source_by_model[target_model]
+
+            comparison_metrics = [
+                metric
+                for metric in METRICS
+                if (
+                    metric != "rank_histogram"
+                    and metric in baseline_ds
+                    and metric in target_ds
+                )
+            ]
+
+            for metric in comparison_metrics:
+
+                improvements = get_aggregated_metric_improvements(
+                    baseline_ds,
+                    target_ds,
+                    metric=metric,
+                    baseline_model=baseline_model,
+                    target_model=target_model,
+                    an=an,
+                    metric_agg_mode=METRIC_AGG_MODE,
+                    improvement_agg_mode=IMPROVEMENT_AGG_MODE,
+                    improvement_statistics=IMPROVEMENT_STATISTICS,
+                )
+
+                for comparison_model, comparison_da in improvements.items():
+
+                    (
+                        variant,
+                        improvement_unit,
+                        comparison_label,
+                    ) = get_comparison_plot_meta(
+                        baseline_model,
+                        target_model,
+                        comparison_model,
+                        COMPARISON_LABELS_MAP,
                     )
 
-                    for lead_values in leadtime_groups:
-
-                        combined = len(lead_values) > 1
-
-                        leadtime_label = (
-                            "all_leadtimes"
-                            if combined
-                            else f"leadtime_{safe_label(lead_values[0])}"
-                        )
+                    for period_value in leadtime_profile_periods:
 
                         common_path = (
                             Path("profiles")
-                            / "climatology"
-                            / "absolute"
-                            / leadtime_label
+                            / "comparisons"
+                            / safe_label(
+                                comparison_model
+                            )
+                            / safe_label(period_dim)
+                            / safe_label(
+                                period_value
+                            )
                             / (
                                 f"time_"
-                                f"{safe_label(valid_time_range)}"
+                                f"{safe_label(context.time_range)}"
                                 f"_lat_"
-                                f"{safe_label(valid_lat_range)}"
+                                f"{safe_label(context.lat_range)}"
                                 f"_lon_"
-                                f"{safe_label(valid_lon_range)}"
+                                f"{safe_label(context.lon_range)}"
                             )
                             / metric
                             / METRIC_AGG_MODE
@@ -1816,8 +1645,8 @@ def main() -> None:
                         filename = (
                             f"{s.var_fc}_"
                             f"{metric}_"
-                            f"{safe_label(period_dim)}_"
-                            f"{leadtime_label}.png"
+                            f"{safe_label(comparison_model)}_"
+                            f"{LEADTIME_AGG_MODE}lt.png"
                         )
 
                         out_file = (
@@ -1832,158 +1661,88 @@ def main() -> None:
                         ):
                             continue
 
-                        print(f"Saving climatological profile {out_file}")
+                        print(f"Saving comparison profile {out_file}")
 
-                        plot_das = climatological_das
-                        plot_models_current = available_models
-                        plot_labels_current = tuple(
-                            MODEL_LABELS.get(model, model)
-                            for model in available_models
-                        )
-                        plot_das_member = climatological_das_member
-                        plot_colors = MODEL_COLORS
-                        plot_linestyles = MODEL_LINESTYLES
-                        plot_select_dim = leadtime_agg_coord
-                        plot_select_value = lead_values[0]
-                        plot_select_unit = LEADTIME_UNITS.value
-
-                        if combined:
-                            (
-                                plot_das,
-                                plot_models_current,
-                                plot_labels_current,
-                                plot_das_member,
-                                plot_colors,
-                                plot_linestyles,
-                            ) = expand_climatological_leadtimes(
-                                climatological_das,
-                                available_models,
-                                lead_values,
-                                leadtime_dim=leadtime_agg_coord,
-                                leadtime_unit=LEADTIME_UNITS.value,
-                                color_mode=CLIMATOLOGICAL_LEADTIME_COLORS,
-                                labels=plot_labels_current,
-                                das_member=climatological_das_member,
-                                model_colors=MODEL_COLORS,
-                                model_linestyles=(
-                                    CLIMATOLOGICAL_MODEL_LINESTYLES
-                                    if CLIMATOLOGICAL_LEADTIME_COLORS == "colors"
-                                    else MODEL_LINESTYLES
-                                ),
-                            )
-
-                            plot_select_dim = None
-                            plot_select_value = "all"
-                            plot_select_unit = None
-
-                        plot_profile(
-                            das=plot_das,
+                        plot_metric_profile(
+                            das=[
+                                comparison_da
+                            ],
                             var=s.var_fc,
                             metric=metric,
-                            models=plot_models_current,
-                            labels=plot_labels_current,
+                            models=(
+                                comparison_model,
+                            ),
+                            labels=(comparison_label,),
                             out_file=out_file,
-                            time_range=valid_time_range,
-                            das_member=plot_das_member,
-                            profile_dim=period_dim,
-                            profile_label=period_profile_label,
-                            select_dim=plot_select_dim,
-                            select_value=plot_select_value,
-                            select_unit=plot_select_unit,
-                            plot_single_members=PLOT_PHYSICAL_MEMBERS,
+                            time_range=context.time_range,
+                            das_member=[None],
+                            profile_dim=leadtime_agg_coord,
+                            profile_label=context.leadtime_label,
+                            select_value=period_value,
+                            select_dim=period_dim,
+                            select_unit=context.clim_period.value,
+                            plot_single_members=False,
                             plot_legend=PLOT_LEGEND,
-                            model_colors=plot_colors,
-                            model_linestyles=plot_linestyles,
+                            improvement_unit=improvement_unit,
                             ylim=get_profile_ylim(
                                 PROFILE_YLIMS,
                                 metric,
-                                variant="absolute",
+                                variant=variant,
                             ),
                             **profile_kwargs,
                         )
 
                         n += 1
 
-            # ==================================================
-            # Model-comparison profiles
-            # ==================================================
+                    # --------------------------------------
+                    # Climatological-period profile
+                    # --------------------------------------
 
-            for (
-                baseline_model,
-                target_model,
-            ) in MODEL_COMPARISONS:
-
-                if (
-                    baseline_model
-                    not in metrics_by_model
-                ):
-                    continue
-
-                if (
-                    target_model
-                    not in metrics_by_model
-                ):
-                    continue
-
-                baseline_ds = comparison_source_by_model[baseline_model]
-                target_ds = comparison_source_by_model[target_model]
-
-                comparison_metrics = [
-                    metric
-                    for metric in METRICS
-                    if (
-                        metric != "rank_histogram"
-                        and metric in baseline_ds
-                        and metric in target_ds
-                    )
-                ]
-
-                for metric in comparison_metrics:
-
-                    improvements = get_aggregated_metric_improvements(
-                        baseline_ds,
-                        target_ds,
-                        metric=metric,
-                        baseline_model=baseline_model,
-                        target_model=target_model,
-                        an=an,
-                        metric_agg_mode=METRIC_AGG_MODE,
-                        improvement_agg_mode=IMPROVEMENT_AGG_MODE,
-                        improvement_statistics=IMPROVEMENT_STATISTICS,
-                    )
-
-                    for comparison_model, comparison_da in improvements.items():
-
-                        (
-                            variant,
-                            improvement_unit,
-                            comparison_label,
-                        ) = get_comparison_plot_meta(
-                            baseline_model,
-                            target_model,
-                            comparison_model,
-                            COMPARISON_LABELS_MAP,
+                    if PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES:
+                        climatological_comparison_da = (
+                            prepare_climatological_profile_da(
+                                comparison_da,
+                                period_dim=period_dim,
+                                clim_period=context.clim_period,
+                            )
                         )
 
-                        for period_value in leadtime_profile_periods:
+                        leadtime_groups = (
+                            [climatological_profile_leadtimes]
+                            if COMBINE_CLIMATOLOGICAL_PROFILE_LEADTIMES
+                            else [
+                                [lead_value]
+                                for lead_value in climatological_profile_leadtimes
+                            ]
+                        )
+
+                        for lead_values in leadtime_groups:
+                            if not lead_values:
+                                continue
+
+                            combined = len(lead_values) > 1
+
+                            leadtime_label = (
+                                "all_leadtimes"
+                                if combined
+                                else f"leadtime_{safe_label(lead_values[0])}"
+                            )
 
                             common_path = (
                                 Path("profiles")
+                                / "climatology"
                                 / "comparisons"
                                 / safe_label(
                                     comparison_model
                                 )
-                                / safe_label(period_dim)
-                                / safe_label(
-                                    period_value
-                                )
+                                / leadtime_label
                                 / (
                                     f"time_"
-                                    f"{safe_label(valid_time_range)}"
+                                    f"{safe_label(context.time_range)}"
                                     f"_lat_"
-                                    f"{safe_label(valid_lat_range)}"
+                                    f"{safe_label(context.lat_range)}"
                                     f"_lon_"
-                                    f"{safe_label(valid_lon_range)}"
+                                    f"{safe_label(context.lon_range)}"
                                 )
                                 / metric
                                 / METRIC_AGG_MODE
@@ -1994,7 +1753,8 @@ def main() -> None:
                                 f"{s.var_fc}_"
                                 f"{metric}_"
                                 f"{safe_label(comparison_model)}_"
-                                f"{LEADTIME_AGG_MODE}lt.png"
+                                f"{safe_label(period_dim)}_"
+                                f"{leadtime_label}.png"
                             )
 
                             out_file = (
@@ -2009,29 +1769,63 @@ def main() -> None:
                             ):
                                 continue
 
-                            print(f"Saving comparison profile {out_file}")
+                            print(f"Saving climatological comparison profile {out_file}")
 
-                            plot_profile(
-                                das=[
-                                    comparison_da
-                                ],
+                            plot_das = [
+                                climatological_comparison_da
+                            ]
+                            plot_models_current = (
+                                comparison_model,
+                            )
+                            plot_labels_current = (comparison_label,)
+                            plot_colors = None
+                            plot_linestyles = None
+                            plot_select_dim = leadtime_agg_coord
+                            plot_select_value = lead_values[0]
+                            plot_select_unit = context.leadtime_unit.value
+
+                            if combined:
+                                (
+                                    plot_das,
+                                    plot_models_current,
+                                    plot_labels_current,
+                                    _,
+                                    plot_colors,
+                                    plot_linestyles,
+                                ) = expand_climatological_leadtimes(
+                                    plot_das,
+                                    plot_models_current,
+                                    lead_values,
+                                    leadtime_dim=leadtime_agg_coord,
+                                    leadtime_unit=context.leadtime_unit.value,
+                                    color_mode=CLIMATOLOGICAL_LEADTIME_COLORS,
+                                    labels=plot_labels_current,
+                                )
+
+                                plot_select_dim = None
+                                plot_select_value = "all"
+                                plot_select_unit = None
+
+
+                            plot_metric_profile(
+                                das=plot_das,
                                 var=s.var_fc,
                                 metric=metric,
-                                models=(
-                                    comparison_model,
-                                ),
-                                labels=(comparison_label,),
+                                models=plot_models_current,
+                                labels=plot_labels_current,
                                 out_file=out_file,
-                                time_range=valid_time_range,
-                                das_member=[None],
-                                profile_dim=leadtime_agg_coord,
-                                profile_label=LEADTIME_PROFILE_LABEL,
-                                select_value=period_value,
-                                select_dim=period_dim,
-                                select_unit=CLIM_PERIOD.value,
+                                time_range=context.time_range,
+                                das_member=[None] * len(plot_das),
+                                profile_dim=period_dim,
+                                profile_label=context.period_label,
+                                select_dim=plot_select_dim,
+                                select_value=plot_select_value,
+                                select_unit=plot_select_unit,
                                 plot_single_members=False,
                                 plot_legend=PLOT_LEGEND,
                                 improvement_unit=improvement_unit,
+                                model_colors=plot_colors,
+                                model_linestyles=plot_linestyles,
                                 ylim=get_profile_ylim(
                                     PROFILE_YLIMS,
                                     metric,
@@ -2042,1163 +1836,201 @@ def main() -> None:
 
                             n += 1
 
-                        # --------------------------------------
-                        # Climatological-period profile
-                        # --------------------------------------
+    return n
 
-                        if PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES:
-                            climatological_comparison_da = (
-                                prepare_climatological_profile_da(
-                                    comparison_da,
-                                    period_dim=period_dim,
-                                    clim_period=CLIM_PERIOD,
-                                )
-                            )
+# ==========================================================
+# Combined-variable data collection
+# ==========================================================
 
-                            leadtime_groups = (
-                                [climatological_profile_leadtimes]
-                                if COMBINE_CLIMATOLOGICAL_PROFILE_LEADTIMES
-                                else [
-                                    [lead_value]
-                                    for lead_value in climatological_profile_leadtimes
-                                ]
-                            )
+def accumulate_combined_variables(
+    data: ProfileData,
+    groups: dict[tuple, VariableGroup],
+) -> None:
+    s = data.s
+    context = data.context
+    metrics_by_model = data.metrics
+    comparison_source_by_model = data.fields
+    an = data.an
 
-                            for lead_values in leadtime_groups:
+    combined_variable_metrics = None
+    combined_variable_variant = "absolute"
+    combined_variable_improvement_unit = None
 
-                                combined = len(lead_values) > 1
+    if COMBINED_VARIABLE_SOURCE in metrics_by_model:
+        combined_variable_metrics = metrics_by_model[
+            COMBINED_VARIABLE_SOURCE
+        ]
 
-                                leadtime_label = (
-                                    "all_leadtimes"
-                                    if combined
-                                    else f"leadtime_{safe_label(lead_values[0])}"
-                                )
+    elif COMBINED_VARIABLE_SOURCE.startswith("mlfc-fc-"):
+        requested_variant = COMBINED_VARIABLE_SOURCE.removeprefix(
+            "mlfc-fc-"
+        )
 
-                                common_path = (
-                                    Path("profiles")
-                                    / "climatology"
-                                    / "comparisons"
-                                    / safe_label(
-                                        comparison_model
-                                    )
-                                    / leadtime_label
-                                    / (
-                                        f"time_"
-                                        f"{safe_label(valid_time_range)}"
-                                        f"_lat_"
-                                        f"{safe_label(valid_lat_range)}"
-                                        f"_lon_"
-                                        f"{safe_label(valid_lon_range)}"
-                                    )
-                                    / metric
-                                    / METRIC_AGG_MODE
-                                    / IMPROVEMENT_AGG_MODE
-                                )
-
-                                filename = (
-                                    f"{s.var_fc}_"
-                                    f"{metric}_"
-                                    f"{safe_label(comparison_model)}_"
-                                    f"{safe_label(period_dim)}_"
-                                    f"{leadtime_label}.png"
-                                )
-
-                                out_file = (
-                                    s.plot_dir
-                                    / common_path
-                                    / filename
-                                )
-
-                                if (
-                                    out_file.exists()
-                                    and not REGENERATE_PLOTS
-                                ):
-                                    continue
-
-                                print(f"Saving climatological comparison profile {out_file}")
-
-                                plot_das = [
-                                    climatological_comparison_da
-                                ]
-                                plot_models_current = (
-                                    comparison_model,
-                                )
-                                plot_labels_current = (comparison_label,)
-                                plot_colors = None
-                                plot_linestyles = None
-                                plot_select_dim = leadtime_agg_coord
-                                plot_select_value = lead_values[0]
-                                plot_select_unit = LEADTIME_UNITS.value
-
-                                if combined:
-                                    (
-                                        plot_das,
-                                        plot_models_current,
-                                        plot_labels_current,
-                                        _,
-                                        plot_colors,
-                                        plot_linestyles,
-                                    ) = expand_climatological_leadtimes(
-                                        plot_das,
-                                        plot_models_current,
-                                        lead_values,
-                                        leadtime_dim=leadtime_agg_coord,
-                                        leadtime_unit=LEADTIME_UNITS.value,
-                                        color_mode=CLIMATOLOGICAL_LEADTIME_COLORS,
-                                        labels=plot_labels_current,
-                                    )
-
-                                    plot_select_dim = None
-                                    plot_select_value = "all"
-                                    plot_select_unit = None
-
-
-                                plot_profile(
-                                    das=plot_das,
-                                    var=s.var_fc,
-                                    metric=metric,
-                                    models=plot_models_current,
-                                    labels=plot_labels_current,
-                                    out_file=out_file,
-                                    time_range=valid_time_range,
-                                    das_member=[None] * len(plot_das),
-                                    profile_dim=period_dim,
-                                    profile_label=period_profile_label,
-                                    select_dim=plot_select_dim,
-                                    select_value=plot_select_value,
-                                    select_unit=plot_select_unit,
-                                    plot_single_members=False,
-                                    plot_legend=PLOT_LEGEND,
-                                    improvement_unit=improvement_unit,
-                                    model_colors=plot_colors,
-                                    model_linestyles=plot_linestyles,
-                                    ylim=get_profile_ylim(
-                                        PROFILE_YLIMS,
-                                        metric,
-                                        variant=variant,
-                                    ),
-                                    **profile_kwargs,
-                                )
-
-                                n += 1
-
-        # ======================================================
-        # Accumulate combined variables
-        # ======================================================
-
-        if plot_combined_variables:
-
-            combined_variable_metrics = None
-            combined_variable_variant = "absolute"
-            combined_variable_improvement_unit = None
-
-            if COMBINED_VARIABLE_SOURCE in metrics_by_model:
-                combined_variable_metrics = metrics_by_model[
-                    COMBINED_VARIABLE_SOURCE
-                ]
-
-            elif COMBINED_VARIABLE_IS_IMPROVEMENT:
-                requested_variant = COMBINED_VARIABLE_SOURCE.removeprefix(
-                    "mlfc-fc-"
-                )
-
-                if requested_variant not in IMPROVEMENT_UNITS:
-                    raise ValueError(
-                        "Unsupported combined-variable improvement "
-                        f"variant {requested_variant!r}."
-                    )
-
-                if {"fc", "mlfc"} <= comparison_source_by_model.keys():
-                    combined_variable_parts = {}
-
-                    for metric in METRICS:
-                        if (
-                            metric == "rank_histogram"
-                            or metric not in comparison_source_by_model["fc"]
-                            or metric not in comparison_source_by_model["mlfc"]
-                        ):
-                            continue
-
-                        improvements = get_aggregated_metric_improvements(
-                            comparison_source_by_model["fc"],
-                            comparison_source_by_model["mlfc"],
-                            metric=metric,
-                            baseline_model="fc",
-                            target_model="mlfc",
-                            an=an,
-                            metric_agg_mode=METRIC_AGG_MODE,
-                            improvement_agg_mode=IMPROVEMENT_AGG_MODE,
-                            improvement_statistics=IMPROVEMENT_STATISTICS,
-                        )
-
-                        matching = [
-                            da
-                            for name, da in improvements.items()
-                            if get_improvement_variant(name) == requested_variant
-                        ]
-
-                        if matching:
-                            combined_variable_parts[metric] = (
-                                matching[0]
-                            )
-
-                    if combined_variable_parts:
-                        combined_variable_metrics = xr.Dataset(
-                            combined_variable_parts
-                        )
-                        combined_variable_variant = requested_variant
-                        combined_variable_improvement_unit = (
-                            IMPROVEMENT_UNITS[requested_variant]
-                        )
-
-            else:
-                raise ValueError(
-                    "Unsupported combined_variable_source="
-                    f"{COMBINED_VARIABLE_SOURCE!r}. Expected a raw model "
-                    '("fc", "mlfc", "clim-fc") or one of '
-                    '"mlfc-fc-difference", "mlfc-fc-percentage", '
-                    '"mlfc-fc-normalized",  "mlfc-fc-improved_percentage".'
-                )
-
-            if combined_variable_metrics is not None:
-                combined_variable_key = (
-                    s.region_name,
-                    safe_label(valid_time_range),
-                    safe_label(valid_lat_range),
-                    safe_label(valid_lon_range),
-                    tuple(s.leadtimes),
-                    LEADTIME_AGG_MODE,
-                    METRIC_AGG_MODE,
-                    str(CLIM_PERIOD),
-                    PERIOD_REFERENCE,
-                    combined_variable_variant,
-                    combined_variable_improvement_unit,
-                )
-
-                variable_group = combined_variable_groups[
-                    combined_variable_key
-                ]
-
-                variable_group["valid_time_range"] = valid_time_range
-                variable_group["valid_lat_range"] = valid_lat_range
-                variable_group["valid_lon_range"] = valid_lon_range
-                variable_group["period_dim"] = period_dim
-                variable_group["leadtime_agg_coord"] = leadtime_agg_coord
-                variable_group["variant"] = combined_variable_variant
-                variable_group["improvement_unit"] = (
-                    combined_variable_improvement_unit
-                )
-
-                if s.var_fc in variable_group["metrics"]:
-                    raise ValueError(
-                        "Combined-variable plotting found more than one "
-                        f"matching experiment for variable {s.var_fc!r} "
-                        "within the same plotting group. Narrow the "
-                        "experiment selection so there is one experiment "
-                        "per variable."
-                    )
-
-                variable_group["metrics"][s.var_fc] = (
-                    combined_variable_metrics
-                )
-
-        # ======================================================
-        # Accumulate combined experiments
-        # ======================================================
-
-        if (
-            plot_combined_experiments
-            and "mlfc" in metrics_by_model
-        ):
-            comparison_key = (
-                s.var_fc,
-                s.region_name,
-                safe_label(
-                    valid_time_range
-                ),
-                safe_label(
-                    valid_lat_range
-                ),
-                safe_label(
-                    valid_lon_range
-                ),
-                tuple(s.leadtimes),
-                LEADTIME_AGG_MODE,
-                METRIC_AGG_MODE,
-                str(CLIM_PERIOD),
-                PERIOD_REFERENCE,
+        if requested_variant not in IMPROVEMENT_UNITS:
+            raise ValueError(
+                "Unsupported combined-variable improvement "
+                f"variant {requested_variant!r}."
             )
 
-            group = combined_groups[
-                comparison_key
-            ]
+        if {"fc", "mlfc"} <= comparison_source_by_model.keys():
+            combined_variable_parts = {}
 
-            group[
-                "valid_time_range"
-            ] = valid_time_range
-
-            group[
-                "valid_lat_range"
-            ] = valid_lat_range
-
-            group[
-                "valid_lon_range"
-            ] = valid_lon_range
-
-            group[
-                "period_dim"
-            ] = period_dim
-
-            group[
-                "leadtime_agg_coord"
-            ] = leadtime_agg_coord
-
-            if group["spatial_reference"] is None:
-                group["spatial_reference"] = an
-
-            # FC is common to experiments in the same group.
-            if (
-                group["fc"] is None
-                and "fc" in metrics_by_model
-            ):
-                group["fc"] = (
-                    metrics_by_model["fc"]
-                )
-
-                group["fc_fields"] = (
-                    metric_fields_by_model["fc"]
-                )
-
-                group["fc_members"] = (
-                    members_by_model.get(
-                        "fc"
-                    )
-                )
-
-            if (
-                need_clim_fc
-                and group["clim-fc"] is None
-                and "clim-fc"
-                in metrics_by_model
-            ):
-                group["clim-fc"] = (
-                    metrics_by_model[
-                        "clim-fc"
-                    ]
-                )
-
-                group["clim-fc_fields"] = (
-                    metric_fields_by_model[
-                        "clim-fc"
-                    ]
-                )
-
-                group[
-                    "clim-fc_members"
-                ] = members_by_model.get(
-                    "clim-fc"
-                )
-
-            group["mlfc"].append(
-                metrics_by_model[
-                    "mlfc"
-                ]
-            )
-
-            group["mlfc_fields"].append(
-                metric_fields_by_model[
-                    "mlfc"
-                ]
-            )
-
-            group[
-                "mlfc_members"
-            ].append(
-                members_by_model.get(
-                    "mlfc"
-                )
-            )
-
-            group["labels"].append(
-                s.output_name
-            )
-
-            group["settings"].append(
-                s
-            )
-
-    # ==========================================================
-    # Combined-variable profile plots
-    # ==========================================================
-
-    if plot_combined_variables:
-
-        for variable_group in combined_variable_groups.values():
-
-            metrics_by_variable = variable_group["metrics"]
-
-            if not metrics_by_variable:
-                continue
-
-            variables_current = tuple(
-                var
-                for var in VARIABLES
-                if var in metrics_by_variable
-            )
-
-            if not variables_current:
-                continue
-
-            valid_time_range = variable_group[
-                "valid_time_range"
-            ]
-            valid_lat_range = variable_group[
-                "valid_lat_range"
-            ]
-            valid_lon_range = variable_group[
-                "valid_lon_range"
-            ]
-            period_dim = variable_group["period_dim"]
-            leadtime_agg_coord = variable_group[
-                "leadtime_agg_coord"
-            ]
-            combined_variable_variant = variable_group["variant"]
-            combined_variable_improvement_unit = variable_group[
-                "improvement_unit"
-            ]
-
-            reference_ds = metrics_by_variable[
-                variables_current[0]
-            ]
-
-            available_periods = [
-                str(value)
-                for value in reference_ds[period_dim].values
-                if str(value) in periods_requested
-            ]
-
-            available_metrics = [
-                metric
-                for metric in METRICS
+            for metric in METRICS:
                 if (
-                    metric != "rank_histogram"
-                    and all(
-                        metric in metrics_by_variable[var]
-                        for var in variables_current
-                    )
-                )
-            ]
-
-            for metric in available_metrics:
-
-                das = [
-                    metrics_by_variable[var][metric]
-                    for var in variables_current
-                ]
-
-                labels = tuple(
-                    VARIABLE_LABELS.get(var, var)
-                    for var in variables_current
-                )
-
-                colors = {
-                    var: VARIABLE_COLORS[var]
-                    for var in variables_current
-                    if var in VARIABLE_COLORS
-                }
-
-                # ----------------------------------------------
-                # Lead-time profile
-                # ----------------------------------------------
-
-                if PLOT_COMBINED_VARIABLE_LEADTIME_PROFILES:
-
-                    for period_value in available_periods:
-
-                        common_path = (
-                            Path("profiles")
-                            / COMBINED_VARIABLE_PLOT_FOLDER
-                            / safe_label(COMBINED_VARIABLE_SOURCE)
-                            / safe_label(period_dim)
-                            / safe_label(period_value)
-                            / (
-                                f"time_"
-                                f"{safe_label(valid_time_range)}"
-                                f"_lat_"
-                                f"{safe_label(valid_lat_range)}"
-                                f"_lon_"
-                                f"{safe_label(valid_lon_range)}"
-                            )
-                            / metric
-                            / METRIC_AGG_MODE
-                            / IMPROVEMENT_AGG_MODE
-                        )
-
-                        filename = (
-                            f"all_variables_"
-                            f"{COMBINED_VARIABLE_SOURCE}_"
-                            f"{metric}_"
-                            f"{LEADTIME_AGG_MODE}lt.png"
-                        )
-
-                        out_file = (
-                            COMMON_PLOT_DIR
-                            / common_path
-                            / filename
-                        )
-
-                        if (
-                            out_file.exists()
-                            and not REGENERATE_PLOTS
-                        ):
-                            continue
-
-                        print(f"Saving combined-variable lead-time profile {out_file}")
-
-                        plot_profile(
-                            das=das,
-                            var=variables_current[0],
-                            metric=metric,
-                            models=variables_current,
-                            labels=labels,
-                            out_file=out_file,
-                            time_range=valid_time_range,
-                            das_member=[None] * len(das),
-                            profile_dim=leadtime_agg_coord,
-                            profile_label=LEADTIME_PROFILE_LABEL,
-                            select_value=period_value,
-                            select_dim=period_dim,
-                            select_unit=CLIM_PERIOD.value,
-                            plot_single_members=False,
-                            plot_legend=COMBINED_VARIABLE_PLOT_LEGEND,
-                            improvement_unit=combined_variable_improvement_unit,
-                            model_colors=colors,
-                            ylim=get_profile_ylim(
-                                PROFILE_YLIMS,
-                                metric,
-                                variant=combined_variable_variant,
-                            ),
-                            **combined_profile_kwargs,
-                        )
-
-                        n += 1
-
-                # ----------------------------------------------
-                # Climatological-period profile
-                # ----------------------------------------------
-
-                if PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES:
-
-                    climatological_das = [
-                        prepare_climatological_profile_da(
-                            da,
-                            period_dim=period_dim,
-                            clim_period=CLIM_PERIOD,
-                        )
-                        for da in das
-                    ]
-
-                    climatological_leadtimes = (
-                        get_climatological_profile_leadtimes(
-                            reference_ds,
-                            leadtime_dim=leadtime_agg_coord,
-                            wanted_leadtimes=(
-                                COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES
-                            ),
-                        )
-                    )
-
-                    leadtime_groups = (
-                        [climatological_leadtimes]
-                        if COMBINE_COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES
-                        else [
-                            [lead_value]
-                            for lead_value in climatological_leadtimes
-                        ]
-                    )
-
-                    for lead_values in leadtime_groups:
-
-                        if not lead_values:
-                            continue
-
-                        combined = len(lead_values) > 1
-
-                        leadtime_label = (
-                            "all_leadtimes"
-                            if combined
-                            else f"leadtime_{safe_label(lead_values[0])}"
-                        )
-
-                        plot_das = climatological_das
-                        plot_models_current = variables_current
-                        plot_labels_current = labels
-                        plot_colors = colors
-                        plot_linestyles = None
-                        plot_select_dim = leadtime_agg_coord
-                        plot_select_value = lead_values[0]
-                        plot_select_unit = LEADTIME_UNITS.value
-
-                        if combined:
-                            (
-                                plot_das,
-                                plot_models_current,
-                                plot_labels_current,
-                                _,
-                                plot_colors,
-                                plot_linestyles,
-                            ) = expand_climatological_leadtimes(
-                                climatological_das,
-                                variables_current,
-                                lead_values,
-                                leadtime_dim=leadtime_agg_coord,
-                                leadtime_unit=LEADTIME_UNITS.value,
-                                color_mode=COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIME_COLORS,
-                                labels=labels,
-                                model_colors=colors,
-                            )
-
-                            plot_select_dim = None
-                            plot_select_value = "all"
-                            plot_select_unit = None
-
-                        common_path = (
-                            Path("profiles")
-                            / COMBINED_VARIABLE_PLOT_FOLDER
-                            / safe_label(COMBINED_VARIABLE_SOURCE)
-                            / "climatology"
-                            / leadtime_label
-                            / (
-                                f"time_"
-                                f"{safe_label(valid_time_range)}"
-                                f"_lat_"
-                                f"{safe_label(valid_lat_range)}"
-                                f"_lon_"
-                                f"{safe_label(valid_lon_range)}"
-                            )
-                            / metric
-                            / METRIC_AGG_MODE
-                            / IMPROVEMENT_AGG_MODE
-                        )
-
-                        filename = (
-                            f"all_variables_"
-                            f"{COMBINED_VARIABLE_SOURCE}_"
-                            f"{metric}_"
-                            f"{safe_label(period_dim)}_"
-                            f"{leadtime_label}.png"
-                        )
-
-                        out_file = (
-                            COMMON_PLOT_DIR
-                            / common_path
-                            / filename
-                        )
-
-                        if (
-                            out_file.exists()
-                            and not REGENERATE_PLOTS
-                        ):
-                            continue
-
-                        print(f"Saving combined-variable climatological profile {out_file}")
-
-                        plot_profile(
-                            das=plot_das,
-                            var=variables_current[0],
-                            metric=metric,
-                            models=plot_models_current,
-                            labels=plot_labels_current,
-                            out_file=out_file,
-                            time_range=valid_time_range,
-                            das_member=[None] * len(plot_das),
-                            profile_dim=period_dim,
-                            profile_label=period_profile_label,
-                            select_dim=plot_select_dim,
-                            select_value=plot_select_value,
-                            select_unit=plot_select_unit,
-                            plot_single_members=False,
-                            plot_legend=COMBINED_VARIABLE_PLOT_LEGEND,
-                            improvement_unit=combined_variable_improvement_unit,
-                            model_colors=plot_colors,
-                            model_linestyles=plot_linestyles,
-                            ylim=get_profile_ylim(
-                                PROFILE_YLIMS,
-                                metric,
-                                variant=combined_variable_variant,
-                            ),
-                            **combined_profile_kwargs,
-                        )
-
-                        n += 1
-
-    # ==========================================================
-    # Combined experiment profile plots
-    # ==========================================================
-
-    if plot_combined_experiments:
-
-        for (
-            comparison_key,
-            group,
-        ) in combined_groups.items():
-
-            if not group["mlfc"]:
-                continue
-
-            common_s = group["settings"][0]
-
-            group_comparison_labels = [
-                comparison_labels_by_experiment[s.exp_dir.name]
-                for s in group["settings"]
-            ]
-
-            print("\nCombined experiment mapping:")
-
-            for label, s, ds in zip(
-                group_comparison_labels,
-                group["settings"],
-                group["mlfc"],
-                strict=True,
-            ):
-                print(
-                    f"{label:>15} <- "
-                    f"{s.exp_dir.name}"
-                )
-
-            valid_time_range = (
-                group[
-                    "valid_time_range"
-                ]
-            )
-
-            valid_lat_range = (
-                group[
-                    "valid_lat_range"
-                ]
-            )
-
-            valid_lon_range = (
-                group[
-                    "valid_lon_range"
-                ]
-            )
-
-            period_dim = (
-                group["period_dim"]
-            )
-
-            leadtime_agg_coord = (
-                group[
-                    "leadtime_agg_coord"
-                ]
-            )
-
-            # ==================================================
-            # Build combined model dictionary
-            # ==================================================
-
-            das_by_model: dict[
-                str,
-                xr.Dataset,
-            ] = {}
-
-            fields_by_model: dict[
-                str,
-                xr.Dataset,
-            ] = {}
-
-            members_by_combined_model: dict[
-                str,
-                xr.Dataset,
-            ] = {}
-
-
-            if group["fc"] is not None:
-                das_by_model["fc"] = (
-                    group["fc"]
-                )
-                fields_by_model["fc"] = (
-                    group["fc_fields"]
-                )
-
-                if (
-                    group["fc_members"]
-                    is not None
+                    metric == "rank_histogram"
+                    or metric not in comparison_source_by_model["fc"]
+                    or metric not in comparison_source_by_model["mlfc"]
                 ):
-                    members_by_combined_model[
-                        "fc"
-                    ] = group[
-                        "fc_members"
-                    ]
+                    continue
 
-            if (
-                need_clim_fc
-                and group["clim-fc"]
-                is not None
-            ):
-                das_by_model[
-                    "clim-fc"
-                ] = group[
-                    "clim-fc"
-                ]
-                fields_by_model[
-                    "clim-fc"
-                ] = group[
-                    "clim-fc_fields"
-                ]
-
-                if (
-                    group[
-                        "clim-fc_members"
-                    ]
-                    is not None
-                ):
-                    members_by_combined_model[
-                        "clim-fc"
-                    ] = group[
-                        "clim-fc_members"
-                    ]
-
-            if (
-                len(group_comparison_labels)
-                != len(group["mlfc"])
-            ):
-                raise ValueError(
-                    "group_comparison_labels must contain "
-                    "one label for each combined "
-                    "experiment. "
-                    f"Got {len(group_comparison_labels)} "
-                    f"labels for "
-                    f"{len(group['mlfc'])} "
-                    "experiments."
+                improvements = get_aggregated_metric_improvements(
+                    comparison_source_by_model["fc"],
+                    comparison_source_by_model["mlfc"],
+                    metric=metric,
+                    baseline_model="fc",
+                    target_model="mlfc",
+                    an=an,
+                    metric_agg_mode=METRIC_AGG_MODE,
+                    improvement_agg_mode=IMPROVEMENT_AGG_MODE,
+                    improvement_statistics=IMPROVEMENT_STATISTICS,
                 )
 
-            for (
-                experiment_label,
-                mlfc_metrics,
-                mlfc_fields,
-                mlfc_members,
-            ) in zip(
-                group_comparison_labels,
-                group["mlfc"],
-                group["mlfc_fields"],
-                group["mlfc_members"],
-                strict=True,
-            ):
-                das_by_model[
-                    experiment_label
-                ] = mlfc_metrics
-                fields_by_model[
-                    experiment_label
-                ] = mlfc_fields
+                matching = [
+                    da
+                    for name, da in improvements.items()
+                    if get_improvement_variant(name) == requested_variant
+                ]
 
-                if mlfc_members is not None:
-                    members_by_combined_model[
-                        experiment_label
-                    ] = mlfc_members
+                if matching:
+                    combined_variable_parts[metric] = (
+                        matching[0]
+                    )
 
-            comparison_source_by_model = fields_by_model
+            if combined_variable_parts:
+                combined_variable_metrics = xr.Dataset(
+                    combined_variable_parts
+                )
+                combined_variable_variant = requested_variant
+                combined_variable_improvement_unit = (
+                    IMPROVEMENT_UNITS[requested_variant]
+                )
 
-            # ==================================================
-            # Available periods
-            # ==================================================
+    else:
+        raise ValueError(
+            "Unsupported combined_variable_source="
+            f"{COMBINED_VARIABLE_SOURCE!r}. Expected a raw model "
+            '("fc", "mlfc", "clim-fc") or one of '
+            '"mlfc-fc-difference", "mlfc-fc-percentage", '
+            '"mlfc-fc-normalized",  "mlfc-fc-improved_percentage".'
+        )
 
-            reference_ds = next(
-                iter(das_by_model.values())
+
+    if combined_variable_metrics is None:
+        return
+
+    key = (
+        s.region_name,
+        context.group_key(),
+        combined_variable_variant,
+        combined_variable_improvement_unit,
+    )
+    if key not in groups:
+        groups[key] = VariableGroup(
+            context=context,
+            metrics={},
+            variant=combined_variable_variant,
+            improvement_unit=combined_variable_improvement_unit,
+        )
+
+    group = groups[key]
+    if s.var_fc in group.metrics:
+        raise ValueError(
+            f"Multiple matching experiments for variable {s.var_fc!r}. "
+            "Select one experiment per variable for combined-variable profiles."
+        )
+    group.metrics[s.var_fc] = combined_variable_metrics
+
+# ==========================================================
+# Combined-variable profiles
+# ==========================================================
+
+def plot_combined_variable_profiles(
+    groups: dict[tuple, VariableGroup],
+    combined_profile_kwargs: dict,
+) -> int:
+    n = 0
+    for group in groups.values():
+        context = group.context
+        metrics_by_variable = group.metrics
+        if not metrics_by_variable:
+            continue
+
+        variables_current = tuple(
+            var
+            for var in (VARIABLES if VARIABLES is not None else metrics_by_variable)
+            if var in metrics_by_variable
+        )
+        if not variables_current:
+            continue
+
+        period_dim = context.period_dim
+        leadtime_agg_coord = context.leadtime_dim
+        combined_variable_variant = group.variant
+        combined_variable_improvement_unit = group.improvement_unit
+        reference_ds = metrics_by_variable[variables_current[0]]
+        available_periods = get_available_periods(reference_ds, context)
+
+        available_metrics = [
+            metric
+            for metric in METRICS
+            if (
+                metric != "rank_histogram"
+                and all(
+                    metric in metrics_by_variable[var]
+                    for var in variables_current
+                )
             )
+        ]
 
-            available_periods = [
-                str(value)
-                for value
-                in reference_ds[
-                    period_dim
-                ].values
-                if str(value)
-                in periods_requested
+        for metric in available_metrics:
+
+            das = [
+                metrics_by_variable[var][metric]
+                for var in variables_current
             ]
 
-            leadtime_profile_periods = (
-                available_periods
-                if PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES
-                else []
+            labels = tuple(
+                VARIABLE_LABELS.get(var, var)
+                for var in variables_current
             )
 
-            experiment_axis_leadtimes = (
-                get_climatological_profile_leadtimes(
-                    reference_ds,
-                    leadtime_dim=leadtime_agg_coord,
-                    wanted_leadtimes=(
-                        COMBINED_EXPERIMENT_AXIS_LEADTIMES
-                    ),
-                )
-                if PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES
-                else []
-            )
+            colors = {
+                var: VARIABLE_COLORS[var]
+                for var in variables_current
+                if var in VARIABLE_COLORS
+            }
 
-            combined_experiment_climatological_profile_leadtimes = (
-                get_climatological_profile_leadtimes(
-                    reference_ds,
-                    leadtime_dim=leadtime_agg_coord,
-                    wanted_leadtimes=(
-                        COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
-                    ),
-                )
-                if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES
-                else []
-            )
+            # ----------------------------------------------
+            # Lead-time profile
+            # ----------------------------------------------
 
-            # ==================================================
-            # Absolute combined profiles
-            # ==================================================
+            if PLOT_COMBINED_VARIABLE_LEADTIME_PROFILES:
 
-            available_models = tuple(
-                model
-                for model in das_by_model
-                if (
-                    model in PLOT_MODELS
-                    or (
-                        "mlfc" in PLOT_MODELS
-                        and model in group_comparison_labels
-                    )
-                )
-            )
-
-            available_metrics = [
-                metric
-                for metric in METRICS
-                if (
-                    metric != "rank_histogram"
-                    and all(
-                        metric
-                        in das_by_model[
-                            model
-                        ]
-                        for model
-                        in available_models
-                    )
-                )
-            ]
-
-            print(
-                "Plotting combined experiment "
-                f"profiles {available_metrics} "
-                f"for periods {available_periods}: "
-                f"{group['labels']}"
-            )
-
-            for metric in available_metrics:
-
-                das = [
-                    das_by_model[
-                        model
-                    ][metric]
-                    for model
-                    in available_models
-                ]
-
-                das_member = []
-
-                for model in available_models:
-
-                    member_ds = (
-                        members_by_combined_model.get(
-                            model
-                        )
-                    )
-
-                    if (
-                        member_ds is not None
-                        and metric in member_ds
-                    ):
-                        das_member.append(
-                            member_ds[metric]
-                        )
-
-                    else:
-                        das_member.append(None)
-
-                # ----------------------------------------------
-                # Experiment-axis profile
-                # ----------------------------------------------
-
-                if PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES:
-                    leadtime_groups = (
-                        [experiment_axis_leadtimes]
-                        if COMBINE_COMBINED_EXPERIMENT_AXIS_LEADTIMES
-                        else [[lead] for lead in experiment_axis_leadtimes]
-                    )
-
-                    for period_value in available_periods:
-                        for lead_values in leadtime_groups:
-                            if not lead_values:
-                                continue
-                            combined = len(lead_values) > 1
-                            leadtime_label = (
-                                "all_leadtimes" if combined
-                                else f"leadtime_{safe_label(lead_values[0])}"
-                            )
-
-                            experiment_entries = [
-                                (model, das_by_model[model][metric])
-                                for model in group_comparison_labels
-                                if model in das_by_model
-                            ]
-                            plot_das, plot_models, plot_labels, plot_colors = (
-                                build_experiment_axis_leadtime_curves(
-                                    experiment_entries,
-                                    lead_values=lead_values,
-                                    period_dim=period_dim,
-                                    period_value=period_value,
-                                    leadtime_dim=leadtime_agg_coord,
-                                    leadtime_unit=LEADTIME_UNITS.value,
-                                    sort_numeric=COMBINED_EXPERIMENT_AXIS_SORT_NUMERIC,
-                                    color_mode=COMBINED_EXPERIMENT_AXIS_LEADTIME_COLORS,
-                                    shade_range=COMBINED_EXPERIMENT_AXIS_LEADTIME_SHADE_RANGE,
-                                )
-                            )
-
-                            # Add constant-valued baseline curves over the
-                            # experiment axis, separately for each lead time.
-                            plot_das = list(plot_das)
-                            plot_models = list(plot_models)
-                            plot_labels = list(plot_labels)
-                            plot_colors = dict(plot_colors)
-                            plot_linestyles = {model: "-" for model in plot_models}
-
-                            for reference_model in COMBINED_EXPERIMENT_AXIS_REFERENCE_LINES:
-                                if reference_model not in ("fc", "clim-fc"):
-                                    raise ValueError(
-                                        f"Unsupported experiment-axis reference: {reference_model!r}"
-                                    )
-                                reference_ds = das_by_model.get(reference_model)
-                                if reference_ds is None or metric not in reference_ds:
-                                    continue
-
-                                for index, lead_value in enumerate(lead_values):
-                                    reference_value = (
-                                        reference_ds[metric]
-                                        .sel({period_dim: period_value, leadtime_agg_coord: lead_value})
-                                        .squeeze(drop=True)
-                                    )
-                                    if reference_value.size != 1:
-                                        raise ValueError(
-                                            f"Expected scalar {reference_model} reference at "
-                                            f"lead time {lead_value}, got {reference_value.shape}"
-                                        )
-                                    reference_value = float(reference_value.compute().item())
-                                    reference_key = f"{reference_model}_leadtime_{index}"
-                                    plot_das.append(
-                                        xr.full_like(plot_das[index], reference_value).assign_coords(
-                                            neural_band_lower=("experiment", np.full(plot_das[index].sizes["experiment"], np.nan)),
-                                            neural_band_upper=("experiment", np.full(plot_das[index].sizes["experiment"], np.nan)),
-                                        )
-                                    )
-                                    plot_models.append(reference_key)
-                                    plot_labels.append(
-                                        f"{MODEL_LABELS.get(reference_model, reference_model)} "
-                                        f"· {plot_labels[index]}"
-                                    )
-                                    plot_colors[reference_key] = plot_colors[f"leadtime_{index}"]
-                                    plot_linestyles[reference_key] = (
-                                        "--" if reference_model == "fc" else ":"
-                                    )
-
-                            has_references = len(plot_models) > len(lead_values)
-
-                            common_path = (
-                                Path("profiles")
-                                / COMBINED_PLOT_FOLDER
-                                / COMPARISON_NAME
-                                / "experiment_axis"
-                                / "absolute"
-                                / safe_label(period_dim)
-                                / safe_label(period_value)
-                                / leadtime_label
-                                / (
-                                    f"time_{safe_label(valid_time_range)}"
-                                    f"_lat_{safe_label(valid_lat_range)}"
-                                    f"_lon_{safe_label(valid_lon_range)}"
-                                )
-                                / metric
-                                / METRIC_AGG_MODE
-                                / IMPROVEMENT_AGG_MODE
-                            )
-                            filename = (
-                                f"{common_s.var_fc}_{metric}_experiment_axis_"
-                                f"{leadtime_label}.png"
-                            )
-                            out_file = COMMON_PLOT_DIR / common_path / filename
-                            if out_file.exists() and not REGENERATE_PLOTS:
-                                continue
-                            print(f"Saving combined experiment-axis profile {out_file}")
-
-                            plot_profile(
-                                das=plot_das if combined or has_references else plot_das[0],
-                                var=common_s.var_fc,
-                                metric=metric,
-                                models=plot_models if combined or has_references else "mlfc",
-                                labels=plot_labels if combined or has_references else "MLFC",
-                                out_file=out_file,
-                                time_range=valid_time_range,
-                                title_suffix=(
-                                    f" · Lead time {lead_values[0]}{LEADTIME_UNITS.value}"
-                                    if not combined else ""
-                                ),
-                                neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
-                                neural_spread_alpha=NEURAL_SPREAD_ALPHA,
-                                profile_dim="experiment",
-                                legend_descriptions=comparison_descriptions_by_index,
-                                profile_label=(
-                                    COMBINED_EXPERIMENT_AXIS_LABEL
-                                    if COMBINED_EXPERIMENT_AXIS_LABEL is not None
-                                    else COMPARISON_NAME.replace("_", " ").capitalize()
-                                ),
-                                select_dim=None,
-                                select_value="all",
-                                profile_markers=(
-                                    {
-                                        model: not model.startswith(
-                                            ("fc_leadtime_", "clim-fc_leadtime_")
-                                        )
-                                        for model in plot_models
-                                    }
-                                    if combined or has_references else True
-                                ),
-                                profile_point_colors=None if combined else comparison_colors,
-                                model_colors=plot_colors if combined or has_references else None,
-                                model_linestyles=plot_linestyles if has_references else None,
-                                profile_connect=COMBINED_EXPERIMENT_AXIS_CONNECT,
-                                profile_tick_rotation=COMBINED_EXPERIMENT_AXIS_TICK_ROTATION,
-                                plot_legend=(
-                                    PLOT_LEGEND
-                                    and (combined or has_references or COMPARISON_LABEL_USE_INDEX)
-                                ),
-                                ylim=get_profile_ylim(
-                                    PROFILE_YLIMS, metric, variant="absolute",
-                                ),
-                                **plot_kwargs,
-                            )
-                            n += 1
-
-                for period_value in leadtime_profile_periods:
+                for period_value in available_periods:
 
                     common_path = (
                         Path("profiles")
-                        / COMBINED_PLOT_FOLDER
-                        / COMPARISON_NAME
-                        / "absolute"
+                        / COMBINED_VARIABLE_PLOT_FOLDER
+                        / safe_label(COMBINED_VARIABLE_SOURCE)
                         / safe_label(period_dim)
-                        / safe_label(
-                            period_value
-                        )
+                        / safe_label(period_value)
                         / (
                             f"time_"
-                            f"{safe_label(valid_time_range)}"
+                            f"{safe_label(context.time_range)}"
                             f"_lat_"
-                            f"{safe_label(valid_lat_range)}"
+                            f"{safe_label(context.lat_range)}"
                             f"_lon_"
-                            f"{safe_label(valid_lon_range)}"
+                            f"{safe_label(context.lon_range)}"
                         )
                         / metric
                         / METRIC_AGG_MODE
@@ -3206,7 +2038,8 @@ def main() -> None:
                     )
 
                     filename = (
-                        f"{common_s.var_fc}_"
+                        f"all_variables_"
+                        f"{COMBINED_VARIABLE_SOURCE}_"
                         f"{metric}_"
                         f"{LEADTIME_AGG_MODE}lt.png"
                     )
@@ -3223,95 +2056,1089 @@ def main() -> None:
                     ):
                         continue
 
-                    print(f"Saving combined profile {out_file}")
+                    print(f"Saving combined-variable lead-time profile {out_file}")
 
-                    plot_profile(
+                    plot_metric_profile(
                         das=das,
-                        var=common_s.var_fc,
+                        var=variables_current[0],
                         metric=metric,
-                        models=available_models,
-                        labels=tuple(
-                            MODEL_LABELS.get(model, model)
-                            for model in available_models
-                        ),
+                        models=variables_current,
+                        labels=labels,
                         out_file=out_file,
-                        time_range=valid_time_range,
-                        das_member=das_member,
+                        time_range=context.time_range,
+                        das_member=[None] * len(das),
                         profile_dim=leadtime_agg_coord,
-                        profile_label=LEADTIME_PROFILE_LABEL,
+                        profile_label=context.leadtime_label,
                         select_value=period_value,
                         select_dim=period_dim,
-                        select_unit=CLIM_PERIOD.value,
-                        plot_single_members=PLOT_PHYSICAL_MEMBERS,
-                        plot_legend=PLOT_LEGEND,
-                        model_colors=comparison_colors,
-                        model_linestyles=comparison_linestyles,
+                        select_unit=context.clim_period.value,
+                        plot_single_members=False,
+                        plot_legend=COMBINED_VARIABLE_PLOT_LEGEND,
+                        improvement_unit=combined_variable_improvement_unit,
+                        model_colors=colors,
                         ylim=get_profile_ylim(
                             PROFILE_YLIMS,
                             metric,
-                            variant="absolute",
+                            variant=combined_variable_variant,
                         ),
                         **combined_profile_kwargs,
                     )
 
                     n += 1
 
-                # ----------------------------------------------
-                # Climatological-period profile
-                # ----------------------------------------------
+            # ----------------------------------------------
+            # Climatological-period profile
+            # ----------------------------------------------
 
-                if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES:
-                    climatological_das = [
-                        prepare_climatological_profile_da(
-                            da,
-                            period_dim=period_dim,
-                            clim_period=CLIM_PERIOD,
-                        )
-                        for da in das
+            if PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES:
+
+                climatological_das = [
+                    prepare_climatological_profile_da(
+                        da,
+                        period_dim=period_dim,
+                        clim_period=context.clim_period,
+                    )
+                    for da in das
+                ]
+
+                climatological_leadtimes = (
+                    get_climatological_profile_leadtimes(
+                        reference_ds,
+                        leadtime_dim=leadtime_agg_coord,
+                        wanted_leadtimes=(
+                            COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES
+                        ),
+                    )
+                )
+
+                leadtime_groups = (
+                    [climatological_leadtimes]
+                    if COMBINE_COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIMES
+                    else [
+                        [lead_value]
+                        for lead_value in climatological_leadtimes
                     ]
+                )
 
-                    climatological_das_member = [
-                        prepare_climatological_profile_da(
-                            da,
-                            period_dim=period_dim,
-                            clim_period=CLIM_PERIOD,
+                for lead_values in leadtime_groups:
+
+                    if not lead_values:
+                        continue
+
+                    combined = len(lead_values) > 1
+
+                    leadtime_label = (
+                        "all_leadtimes"
+                        if combined
+                        else f"leadtime_{safe_label(lead_values[0])}"
+                    )
+
+                    plot_das = climatological_das
+                    plot_models_current = variables_current
+                    plot_labels_current = labels
+                    plot_colors = colors
+                    plot_linestyles = None
+                    plot_select_dim = leadtime_agg_coord
+                    plot_select_value = lead_values[0]
+                    plot_select_unit = context.leadtime_unit.value
+
+                    if combined:
+                        (
+                            plot_das,
+                            plot_models_current,
+                            plot_labels_current,
+                            _,
+                            plot_colors,
+                            plot_linestyles,
+                        ) = expand_climatological_leadtimes(
+                            climatological_das,
+                            variables_current,
+                            lead_values,
+                            leadtime_dim=leadtime_agg_coord,
+                            leadtime_unit=context.leadtime_unit.value,
+                            color_mode=COMBINED_VARIABLE_CLIMATOLOGICAL_LEADTIME_COLORS,
+                            labels=labels,
+                            model_colors=colors,
                         )
-                        for da in das_member
-                    ]
 
-                    leadtime_groups = (
-                        [combined_experiment_climatological_profile_leadtimes]
-                        if COMBINE_COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
-                        else [
-                            [lead_value]
-                            for lead_value in combined_experiment_climatological_profile_leadtimes
+                        plot_select_dim = None
+                        plot_select_value = "all"
+                        plot_select_unit = None
+
+                    common_path = (
+                        Path("profiles")
+                        / COMBINED_VARIABLE_PLOT_FOLDER
+                        / safe_label(COMBINED_VARIABLE_SOURCE)
+                        / "climatology"
+                        / leadtime_label
+                        / (
+                            f"time_"
+                            f"{safe_label(context.time_range)}"
+                            f"_lat_"
+                            f"{safe_label(context.lat_range)}"
+                            f"_lon_"
+                            f"{safe_label(context.lon_range)}"
+                        )
+                        / metric
+                        / METRIC_AGG_MODE
+                        / IMPROVEMENT_AGG_MODE
+                    )
+
+                    filename = (
+                        f"all_variables_"
+                        f"{COMBINED_VARIABLE_SOURCE}_"
+                        f"{metric}_"
+                        f"{safe_label(period_dim)}_"
+                        f"{leadtime_label}.png"
+                    )
+
+                    out_file = (
+                        COMMON_PLOT_DIR
+                        / common_path
+                        / filename
+                    )
+
+                    if (
+                        out_file.exists()
+                        and not REGENERATE_PLOTS
+                    ):
+                        continue
+
+                    print(f"Saving combined-variable climatological profile {out_file}")
+
+                    plot_metric_profile(
+                        das=plot_das,
+                        var=variables_current[0],
+                        metric=metric,
+                        models=plot_models_current,
+                        labels=plot_labels_current,
+                        out_file=out_file,
+                        time_range=context.time_range,
+                        das_member=[None] * len(plot_das),
+                        profile_dim=period_dim,
+                        profile_label=context.period_label,
+                        select_dim=plot_select_dim,
+                        select_value=plot_select_value,
+                        select_unit=plot_select_unit,
+                        plot_single_members=False,
+                        plot_legend=COMBINED_VARIABLE_PLOT_LEGEND,
+                        improvement_unit=combined_variable_improvement_unit,
+                        model_colors=plot_colors,
+                        model_linestyles=plot_linestyles,
+                        ylim=get_profile_ylim(
+                            PROFILE_YLIMS,
+                            metric,
+                            variant=combined_variable_variant,
+                        ),
+                        **combined_profile_kwargs,
+                    )
+
+                    n += 1
+
+    return n
+
+# ==========================================================
+# Combined-experiment data collection
+# ==========================================================
+
+def combine_experiments(
+    group: Sequence[ProfileData],
+    style: ComparisonStyle,
+) -> tuple[ProfileData, list[str]]:
+    first = group[0]
+    labels = [style.labels[data.s.exp_dir] for data in group]
+    print("\nCombined experiment mapping:")
+    for label, data in zip(labels, group, strict=True):
+        print(f"{label:>15} <- {data.s.exp_dir.name}")
+
+    # A common reference is meaningful only for a common physical forecast
+    # and analysis source. Preserve the existing first-reference convention
+    # for experiments using different training climatology periods, but warn.
+    reference_paths = {(data.s.input_fc, data.s.input_an) for data in group}
+    if len(reference_paths) > 1:
+        raise ValueError("Combined experiments use different forecast/analysis sources.")
+    if len({data.clim_time_range for data in group}) > 1:
+        print(
+            "WARNING: combined experiments use different climatology periods. "
+            "The common reference uses the first experiment's climatology. "
+            "Use a fixed CLIM_TIME_RANGE for climatology-dependent comparisons."
+        )
+
+    metrics_by_model = {
+        model: first.metrics[model]
+        for model in ("fc", "clim-fc") if model in first.metrics
+    }
+    fields_by_model = {
+        model: first.fields[model]
+        for model in metrics_by_model
+    }
+    members_by_model = {
+        model: first.members[model]
+        for model in metrics_by_model if model in first.members
+    }
+    for label, data in zip(labels, group, strict=True):
+        metrics_by_model[label] = data.metrics["mlfc"]
+        fields_by_model[label] = data.fields["mlfc"]
+        if "mlfc" in data.members:
+            members_by_model[label] = data.members["mlfc"]
+
+    return ProfileData(
+        s=first.s,
+        context=first.context,
+        an=first.an,
+        metrics=metrics_by_model,
+        fields=fields_by_model,
+        members=members_by_model,
+        clim_time_range=first.clim_time_range,
+    ), labels
+
+# ==========================================================
+# Combined-experiment profiles
+# ==========================================================
+
+def plot_combined_experiment_profiles(
+    groups: dict[tuple, list[ProfileData]],
+    *,
+    comparison_name: str,
+    style: ComparisonStyle,
+    plot_kwargs: dict,
+    combined_profile_kwargs: dict,
+) -> int:
+    n = 0
+    combined_profile_kwargs = {
+        **combined_profile_kwargs,
+        "legend_descriptions": style.descriptions,
+    }
+    for group in groups.values():
+        if not group:
+            continue
+        data, group_comparison_labels = combine_experiments(group, style)
+        n += plot_combined_absolute_profiles(
+            data,
+            group_comparison_labels,
+            comparison_name=comparison_name,
+            style=style,
+            plot_kwargs=plot_kwargs,
+            combined_profile_kwargs=combined_profile_kwargs,
+        )
+        n += plot_combined_comparisons(
+            data,
+            group_comparison_labels,
+            comparison_name=comparison_name,
+            style=style,
+            plot_kwargs=plot_kwargs,
+            combined_profile_kwargs=combined_profile_kwargs,
+        )
+    return n
+
+
+def get_combined_profile_selection(data: ProfileData) -> tuple[
+    list[str], list[str], list[object], list[object]
+]:
+    context = data.context
+    reference_ds = next(iter(data.metrics.values()))
+    available_periods = get_available_periods(reference_ds, context)
+    leadtime_profile_periods = (
+        available_periods if PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES else []
+    )
+    experiment_axis_leadtimes = (
+        get_climatological_profile_leadtimes(
+            reference_ds,
+            leadtime_dim=context.leadtime_dim,
+            wanted_leadtimes=COMBINED_EXPERIMENT_AXIS_LEADTIMES,
+        )
+        if PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES else []
+    )
+    climatological_leadtimes = (
+        get_climatological_profile_leadtimes(
+            reference_ds,
+            leadtime_dim=context.leadtime_dim,
+            wanted_leadtimes=COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES,
+        )
+        if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES else []
+    )
+    return (
+        available_periods,
+        leadtime_profile_periods,
+        experiment_axis_leadtimes,
+        climatological_leadtimes,
+    )
+
+
+def plot_combined_absolute_profiles(
+    data: ProfileData,
+    group_comparison_labels: Sequence[str],
+    *,
+    comparison_name: str,
+    style: ComparisonStyle,
+    plot_kwargs: dict,
+    combined_profile_kwargs: dict,
+) -> int:
+    context = data.context
+    common_s = data.s
+    period_dim = context.period_dim
+    leadtime_agg_coord = context.leadtime_dim
+    das_by_model = data.metrics
+    members_by_combined_model = data.members
+    comparison_colors = style.colors
+    comparison_linestyles = style.linestyles
+    comparison_descriptions_by_index = style.descriptions
+    (
+        available_periods,
+        leadtime_profile_periods,
+        experiment_axis_leadtimes,
+        combined_experiment_climatological_profile_leadtimes,
+    ) = get_combined_profile_selection(data)
+    n = 0
+
+    available_models = tuple(
+        model
+        for model in das_by_model
+        if (
+            model in PLOT_MODELS
+            or (
+                "mlfc" in PLOT_MODELS
+                and model in group_comparison_labels
+            )
+        )
+    )
+
+    if not available_models:
+        return 0
+
+    available_metrics = [
+        metric
+        for metric in METRICS
+        if (
+            metric != "rank_histogram"
+            and all(
+                metric
+                in das_by_model[
+                    model
+                ]
+                for model
+                in available_models
+            )
+        )
+    ]
+
+    print(
+        "Plotting combined experiment "
+        f"profiles {available_metrics} "
+        f"for periods {available_periods}: "
+        f"{group_comparison_labels}"
+    )
+
+    for metric in available_metrics:
+
+        das = [
+            das_by_model[
+                model
+            ][metric]
+            for model
+            in available_models
+        ]
+
+        das_member = []
+
+        for model in available_models:
+
+            member_ds = (
+                members_by_combined_model.get(
+                    model
+                )
+            )
+
+            if (
+                member_ds is not None
+                and metric in member_ds
+            ):
+                das_member.append(
+                    member_ds[metric]
+                )
+
+            else:
+                das_member.append(None)
+
+        # ----------------------------------------------
+        # Experiment-axis profile
+        # ----------------------------------------------
+
+        if PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES:
+            leadtime_groups = (
+                [experiment_axis_leadtimes]
+                if COMBINE_COMBINED_EXPERIMENT_AXIS_LEADTIMES
+                else [[lead] for lead in experiment_axis_leadtimes]
+            )
+
+            for period_value in available_periods:
+                for lead_values in leadtime_groups:
+                    if not lead_values:
+                        continue
+                    combined = len(lead_values) > 1
+                    leadtime_label = (
+                        "all_leadtimes" if combined
+                        else f"leadtime_{safe_label(lead_values[0])}"
+                    )
+
+                    experiment_entries = [
+                        (model, das_by_model[model][metric])
+                        for model in group_comparison_labels
+                        if model in das_by_model
+                    ]
+                    plot_das, plot_models, plot_labels, plot_colors = (
+                        build_experiment_axis_leadtime_curves(
+                            experiment_entries,
+                            lead_values=lead_values,
+                            period_dim=period_dim,
+                            period_value=period_value,
+                            leadtime_dim=leadtime_agg_coord,
+                            leadtime_unit=context.leadtime_unit.value,
+                            sort_numeric=COMBINED_EXPERIMENT_AXIS_SORT_NUMERIC,
+                            color_mode=COMBINED_EXPERIMENT_AXIS_LEADTIME_COLORS,
+                            shade_range=COMBINED_EXPERIMENT_AXIS_LEADTIME_SHADE_RANGE,
+                        )
+                    )
+
+                    # Add constant-valued baseline curves over the
+                    # experiment axis, separately for each lead time.
+                    plot_das = list(plot_das)
+                    plot_models = list(plot_models)
+                    plot_labels = list(plot_labels)
+                    plot_colors = dict(plot_colors)
+                    plot_linestyles = {model: "-" for model in plot_models}
+
+                    for reference_model in COMBINED_EXPERIMENT_AXIS_REFERENCE_LINES:
+                        if reference_model not in ("fc", "clim-fc"):
+                            raise ValueError(
+                                f"Unsupported experiment-axis reference: {reference_model!r}"
+                            )
+                        reference_ds = das_by_model.get(reference_model)
+                        if reference_ds is None or metric not in reference_ds:
+                            continue
+
+                        for index, lead_value in enumerate(lead_values):
+                            reference_value = (
+                                reference_ds[metric]
+                                .sel({period_dim: period_value, leadtime_agg_coord: lead_value})
+                                .squeeze(drop=True)
+                            )
+                            if reference_value.size != 1:
+                                raise ValueError(
+                                    f"Expected scalar {reference_model} reference at "
+                                    f"lead time {lead_value}, got {reference_value.shape}"
+                                )
+                            reference_value = float(reference_value.compute().item())
+                            reference_key = f"{reference_model}_leadtime_{index}"
+                            plot_das.append(
+                                xr.full_like(plot_das[index], reference_value).assign_coords(
+                                    neural_band_lower=("experiment", np.full(plot_das[index].sizes["experiment"], np.nan)),
+                                    neural_band_upper=("experiment", np.full(plot_das[index].sizes["experiment"], np.nan)),
+                                )
+                            )
+                            plot_models.append(reference_key)
+                            plot_labels.append(
+                                f"{MODEL_LABELS.get(reference_model, reference_model)} "
+                                f"· {plot_labels[index]}"
+                            )
+                            plot_colors[reference_key] = plot_colors[f"leadtime_{index}"]
+                            plot_linestyles[reference_key] = (
+                                "--" if reference_model == "fc" else ":"
+                            )
+
+                    has_references = len(plot_models) > len(lead_values)
+
+                    common_path = (
+                        Path("profiles")
+                        / COMBINED_PLOT_FOLDER
+                        / comparison_name
+                        / "experiment_axis"
+                        / "absolute"
+                        / safe_label(period_dim)
+                        / safe_label(period_value)
+                        / leadtime_label
+                        / (
+                            f"time_{safe_label(context.time_range)}"
+                            f"_lat_{safe_label(context.lat_range)}"
+                            f"_lon_{safe_label(context.lon_range)}"
+                        )
+                        / metric
+                        / METRIC_AGG_MODE
+                        / IMPROVEMENT_AGG_MODE
+                    )
+                    filename = (
+                        f"{common_s.var_fc}_{metric}_experiment_axis_"
+                        f"{leadtime_label}.png"
+                    )
+                    out_file = COMMON_PLOT_DIR / common_path / filename
+                    if out_file.exists() and not REGENERATE_PLOTS:
+                        continue
+                    print(f"Saving combined experiment-axis profile {out_file}")
+
+                    plot_metric_profile(
+                        das=plot_das if combined or has_references else plot_das[0],
+                        var=common_s.var_fc,
+                        metric=metric,
+                        models=plot_models if combined or has_references else "mlfc",
+                        labels=plot_labels if combined or has_references else "MLFC",
+                        out_file=out_file,
+                        time_range=context.time_range,
+                        title_suffix=(
+                            f" · Lead time {lead_values[0]}{context.leadtime_unit.value}"
+                            if not combined else ""
+                        ),
+                        neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
+                        neural_spread_alpha=NEURAL_SPREAD_ALPHA,
+                        profile_dim="experiment",
+                        legend_descriptions=comparison_descriptions_by_index,
+                        profile_label=(
+                            COMBINED_EXPERIMENT_AXIS_LABEL
+                            if COMBINED_EXPERIMENT_AXIS_LABEL is not None
+                            else comparison_name.replace("_", " ").capitalize()
+                        ),
+                        select_dim=None,
+                        select_value="all",
+                        profile_markers=(
+                            {
+                                model: not model.startswith(
+                                    ("fc_leadtime_", "clim-fc_leadtime_")
+                                )
+                                for model in plot_models
+                            }
+                            if combined or has_references else True
+                        ),
+                        profile_point_colors=None if combined else comparison_colors,
+                        model_colors=plot_colors if combined or has_references else None,
+                        model_linestyles=plot_linestyles if has_references else None,
+                        profile_connect=COMBINED_EXPERIMENT_AXIS_CONNECT,
+                        profile_tick_rotation=COMBINED_EXPERIMENT_AXIS_TICK_ROTATION,
+                        plot_legend=(
+                            PLOT_LEGEND
+                            and (combined or has_references or COMPARISON_LABEL_USE_INDEX)
+                        ),
+                        ylim=get_profile_ylim(
+                            PROFILE_YLIMS, metric, variant="absolute",
+                        ),
+                        **plot_kwargs,
+                    )
+                    n += 1
+
+        for period_value in leadtime_profile_periods:
+
+            common_path = (
+                Path("profiles")
+                / COMBINED_PLOT_FOLDER
+                / comparison_name
+                / "absolute"
+                / safe_label(period_dim)
+                / safe_label(
+                    period_value
+                )
+                / (
+                    f"time_"
+                    f"{safe_label(context.time_range)}"
+                    f"_lat_"
+                    f"{safe_label(context.lat_range)}"
+                    f"_lon_"
+                    f"{safe_label(context.lon_range)}"
+                )
+                / metric
+                / METRIC_AGG_MODE
+                / IMPROVEMENT_AGG_MODE
+            )
+
+            filename = (
+                f"{common_s.var_fc}_"
+                f"{metric}_"
+                f"{LEADTIME_AGG_MODE}lt.png"
+            )
+
+            out_file = (
+                COMMON_PLOT_DIR
+                / common_path
+                / filename
+            )
+
+            if (
+                out_file.exists()
+                and not REGENERATE_PLOTS
+            ):
+                continue
+
+            print(f"Saving combined profile {out_file}")
+
+            plot_metric_profile(
+                das=das,
+                var=common_s.var_fc,
+                metric=metric,
+                models=available_models,
+                labels=tuple(
+                    MODEL_LABELS.get(model, model)
+                    for model in available_models
+                ),
+                out_file=out_file,
+                time_range=context.time_range,
+                das_member=das_member,
+                profile_dim=leadtime_agg_coord,
+                profile_label=context.leadtime_label,
+                select_value=period_value,
+                select_dim=period_dim,
+                select_unit=context.clim_period.value,
+                plot_single_members=PLOT_PHYSICAL_MEMBERS,
+                plot_legend=PLOT_LEGEND,
+                model_colors=comparison_colors,
+                model_linestyles=comparison_linestyles,
+                ylim=get_profile_ylim(
+                    PROFILE_YLIMS,
+                    metric,
+                    variant="absolute",
+                ),
+                **combined_profile_kwargs,
+            )
+
+            n += 1
+
+        # ----------------------------------------------
+        # Climatological-period profile
+        # ----------------------------------------------
+
+        if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES:
+            climatological_das = [
+                prepare_climatological_profile_da(
+                    da,
+                    period_dim=period_dim,
+                    clim_period=context.clim_period,
+                )
+                for da in das
+            ]
+
+            climatological_das_member = [
+                prepare_climatological_profile_da(
+                    da,
+                    period_dim=period_dim,
+                    clim_period=context.clim_period,
+                )
+                for da in das_member
+            ]
+
+            leadtime_groups = (
+                [combined_experiment_climatological_profile_leadtimes]
+                if COMBINE_COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
+                else [
+                    [lead_value]
+                    for lead_value in combined_experiment_climatological_profile_leadtimes
+                ]
+            )
+
+            for lead_values in leadtime_groups:
+                if not lead_values:
+                    continue
+
+                combined = len(lead_values) > 1
+
+                leadtime_label = (
+                    "all_leadtimes"
+                    if combined
+                    else f"leadtime_{safe_label(lead_values[0])}"
+                )
+
+                common_path = (
+                    Path("profiles")
+                    / COMBINED_PLOT_FOLDER
+                    / comparison_name
+                    / "climatology"
+                    / "absolute"
+                    / leadtime_label
+                    / (
+                        f"time_"
+                        f"{safe_label(context.time_range)}"
+                        f"_lat_"
+                        f"{safe_label(context.lat_range)}"
+                        f"_lon_"
+                        f"{safe_label(context.lon_range)}"
+                    )
+                    / metric
+                    / METRIC_AGG_MODE
+                    / IMPROVEMENT_AGG_MODE
+                )
+
+                filename = (
+                    f"{common_s.var_fc}_"
+                    f"{metric}_"
+                    f"{safe_label(period_dim)}_"
+                    f"{leadtime_label}.png"
+                )
+
+                out_file = (
+                    COMMON_PLOT_DIR
+                    / common_path
+                    / filename
+                )
+
+                if (
+                    out_file.exists()
+                    and not REGENERATE_PLOTS
+                ):
+                    continue
+
+                print(f"Saving combined climatological profile {out_file}")
+
+                plot_das = climatological_das
+                plot_models_current = available_models
+                plot_labels_current = tuple(
+                    MODEL_LABELS.get(model, model)
+                    for model in available_models
+                )
+                plot_das_member = climatological_das_member
+                plot_colors = comparison_colors
+                plot_linestyles = comparison_linestyles
+                plot_select_dim = leadtime_agg_coord
+                plot_select_value = lead_values[0]
+                plot_select_unit = context.leadtime_unit.value
+
+                if combined:
+                    (
+                        plot_das,
+                        plot_models_current,
+                        plot_labels_current,
+                        plot_das_member,
+                        plot_colors,
+                        plot_linestyles,
+                    ) = expand_climatological_leadtimes(
+                        climatological_das,
+                        available_models,
+                        lead_values,
+                        leadtime_dim=leadtime_agg_coord,
+                        leadtime_unit=context.leadtime_unit.value,
+                        color_mode=COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_COLORS,
+                        shade_range=COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_SHADE_RANGE,
+                        labels=plot_labels_current,
+                        das_member=climatological_das_member,
+                        model_colors=comparison_colors,
+                        model_linestyles=comparison_linestyles,
+                    )
+
+                    plot_select_dim = None
+                    plot_select_value = "all"
+                    plot_select_unit = None
+
+                plot_metric_profile(
+                    das=plot_das,
+                    var=common_s.var_fc,
+                    metric=metric,
+                    models=plot_models_current,
+                    labels=plot_labels_current,
+                    out_file=out_file,
+                    time_range=context.time_range,
+                    das_member=plot_das_member,
+                    profile_dim=period_dim,
+                    profile_label=context.period_label,
+                    select_dim=plot_select_dim,
+                    select_value=plot_select_value,
+                    select_unit=plot_select_unit,
+                    plot_single_members=PLOT_PHYSICAL_MEMBERS,
+                    plot_legend=PLOT_LEGEND,
+                    model_colors=plot_colors,
+                    model_linestyles=plot_linestyles,
+                    ylim=get_profile_ylim(
+                        PROFILE_YLIMS,
+                        metric,
+                        variant="absolute",
+                    ),
+                    **combined_profile_kwargs,
+                )
+
+                n += 1
+
+    return n
+
+
+def plot_combined_comparisons(
+    data: ProfileData,
+    group_comparison_labels: Sequence[str],
+    *,
+    comparison_name: str,
+    style: ComparisonStyle,
+    plot_kwargs: dict,
+    combined_profile_kwargs: dict,
+) -> int:
+    context = data.context
+    common_s = data.s
+    period_dim = context.period_dim
+    leadtime_agg_coord = context.leadtime_dim
+    das_by_model = data.metrics
+    comparison_source_by_model = data.fields
+    comparison_colors = style.colors
+    comparison_linestyles = style.linestyles
+    comparison_descriptions_by_index = style.descriptions
+    (
+        available_periods,
+        leadtime_profile_periods,
+        experiment_axis_leadtimes,
+        combined_experiment_climatological_profile_leadtimes,
+    ) = get_combined_profile_selection(data)
+    n = 0
+
+    for (
+        baseline_model,
+        target_model,
+    ) in MODEL_COMPARISONS:
+
+        # ----------------------------------------------
+        # Multiple ML experiments against common baseline
+        # ----------------------------------------------
+
+        if target_model == "mlfc":
+
+            if (
+                baseline_model
+                not in das_by_model
+            ):
+                continue
+
+            baseline_ds = (
+                comparison_source_by_model[
+                    baseline_model
+                ]
+            )
+
+            for metric in METRICS:
+
+                if (
+                    metric
+                    == "rank_histogram"
+                ):
+                    continue
+
+                if metric not in baseline_ds:
+                    continue
+
+                comparison_by_variant: dict[
+                    str,
+                    list[
+                        tuple[
+                            str,
+                            xr.DataArray,
+                        ]
+                    ],
+                ] = {}
+
+
+                for (
+                    experiment_label
+                ) in group_comparison_labels:
+
+                    if (
+                        experiment_label
+                        not in das_by_model
+                    ):
+                        continue
+
+                    target_ds = (
+                        comparison_source_by_model[
+                            experiment_label
                         ]
                     )
 
-                    for lead_values in leadtime_groups:
+                    if (
+                        metric
+                        not in target_ds
+                    ):
+                        continue
 
-                        combined = len(lead_values) > 1
-
-                        leadtime_label = (
-                            "all_leadtimes"
-                            if combined
-                            else f"leadtime_{safe_label(lead_values[0])}"
+                    improvements = (
+                        get_aggregated_metric_improvements(
+                            baseline_ds,
+                            target_ds,
+                            metric=metric,
+                            baseline_model=baseline_model,
+                            target_model=experiment_label,
+                            an=data.an,
+                            metric_agg_mode=METRIC_AGG_MODE,
+                            improvement_agg_mode=IMPROVEMENT_AGG_MODE,
+                            improvement_statistics=IMPROVEMENT_STATISTICS,
                         )
+                    )
+
+                    for (
+                        generated_name,
+                        comparison_da,
+                    ) in improvements.items():
+
+                        variant = (
+                            get_improvement_variant(
+                                generated_name
+                            )
+                        )
+
+                        comparison_by_variant.setdefault(
+                            variant,
+                            [],
+                        ).append(
+                            (
+                                experiment_label,
+                                comparison_da,
+                            )
+                        )
+
+                for (
+                    variant,
+                    entries,
+                ) in (
+                    comparison_by_variant.items()
+                ):
+
+                    if not entries:
+                        continue
+
+                    comparison_models = tuple(
+                        label
+                        for label, _
+                        in entries
+                    )
+
+                    comparison_das = [
+                        da
+                        for _, da
+                        in entries
+                    ]
+
+                    comparison_variant = (
+                        f"{target_model}_vs_"
+                        f"{baseline_model}_"
+                        f"{variant}"
+                    )
+
+                    improvement_unit = IMPROVEMENT_UNITS[variant]
+
+                    # ----------------------------------
+                    # Experiment-axis comparison profile
+                    # ----------------------------------
+
+                    if PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES:
+                        leadtime_groups = (
+                            [experiment_axis_leadtimes]
+                            if COMBINE_COMBINED_EXPERIMENT_AXIS_LEADTIMES
+                            else [[lead] for lead in experiment_axis_leadtimes]
+                        )
+                        for period_value in available_periods:
+                            for lead_values in leadtime_groups:
+                                if not lead_values:
+                                    continue
+                                combined = len(lead_values) > 1
+                                leadtime_label = (
+                                    "all_leadtimes" if combined
+                                    else f"leadtime_{safe_label(lead_values[0])}"
+                                )
+                                plot_das, plot_models, plot_labels, plot_colors = (
+                                    build_experiment_axis_leadtime_curves(
+                                        entries,
+                                        lead_values=lead_values,
+                                        period_dim=period_dim,
+                                        period_value=period_value,
+                                        leadtime_dim=leadtime_agg_coord,
+                                        leadtime_unit=context.leadtime_unit.value,
+                                        sort_numeric=COMBINED_EXPERIMENT_AXIS_SORT_NUMERIC,
+                                        color_mode=COMBINED_EXPERIMENT_AXIS_LEADTIME_COLORS,
+                                    )
+                                )
+
+                                common_path = (
+                                    Path("profiles")
+                                    / COMBINED_PLOT_FOLDER
+                                    / comparison_name
+                                    / "experiment_axis"
+                                    / "comparisons"
+                                    / safe_label(comparison_variant)
+                                    / safe_label(period_dim)
+                                    / safe_label(period_value)
+                                    / leadtime_label
+                                    / (
+                                        f"time_{safe_label(context.time_range)}"
+                                        f"_lat_{safe_label(context.lat_range)}"
+                                        f"_lon_{safe_label(context.lon_range)}"
+                                    )
+                                    / metric
+                                    / METRIC_AGG_MODE
+                                    / IMPROVEMENT_AGG_MODE
+                                )
+
+                                filename = (
+                                    f"{common_s.var_fc}_{metric}_"
+                                    f"{safe_label(comparison_variant)}_"
+                                    f"experiment_axis_{leadtime_label}.png"
+                                )
+
+                                out_file = COMMON_PLOT_DIR / common_path / filename
+                                if out_file.exists() and not REGENERATE_PLOTS:
+                                    continue
+
+                                print(f"Saving combined comparison experiment-axis profile {out_file}")
+
+                                plot_metric_profile(
+                                    das=plot_das if combined else plot_das[0],
+                                    var=common_s.var_fc,
+                                    metric=metric,
+                                    models=plot_models if combined else "mlfc",
+                                    labels=plot_labels if combined else "MLFC",
+                                    out_file=out_file,
+                                    time_range=context.time_range,
+                                    title_suffix=(
+                                        f" · Lead time {lead_values[0]}{context.leadtime_unit.value}"
+                                        if not combined else ""
+                                    ),
+                                    neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
+                                    neural_spread_alpha=NEURAL_SPREAD_ALPHA,
+                                    profile_dim="experiment",
+                                    legend_descriptions=comparison_descriptions_by_index,
+                                    profile_label=(
+                                        COMBINED_EXPERIMENT_AXIS_LABEL
+                                        if COMBINED_EXPERIMENT_AXIS_LABEL is not None
+                                        else comparison_name.replace("_", " ").capitalize()
+                                    ),
+                                    select_dim=None,
+                                    select_value="all",
+                                    profile_markers=True,
+                                    profile_point_colors=None if combined else comparison_colors,
+                                    model_colors=plot_colors if combined else None,
+                                    profile_connect=COMBINED_EXPERIMENT_AXIS_CONNECT,
+                                    profile_tick_rotation=COMBINED_EXPERIMENT_AXIS_TICK_ROTATION,
+                                    profile_zero_line=False,
+                                    improvement_unit=improvement_unit,
+                                    plot_legend=(
+                                        PLOT_LEGEND
+                                        and (combined or COMPARISON_LABEL_USE_INDEX)
+                                    ),
+                                    ylim=get_profile_ylim(
+                                        PROFILE_YLIMS, metric, variant=variant,
+                                    ),
+                                    **plot_kwargs,
+                                )
+                                n += 1
+
+                    for (
+                        period_value
+                    ) in leadtime_profile_periods:
 
                         common_path = (
                             Path("profiles")
                             / COMBINED_PLOT_FOLDER
-                            / COMPARISON_NAME
-                            / "climatology"
-                            / "absolute"
-                            / leadtime_label
+                            / comparison_name
+                            / "comparisons"
+                            / safe_label(
+                                comparison_variant
+                            )
+                            / safe_label(period_dim)
+                            / safe_label(
+                                period_value
+                            )
                             / (
                                 f"time_"
-                                f"{safe_label(valid_time_range)}"
+                                f"{safe_label(context.time_range)}"
                                 f"_lat_"
-                                f"{safe_label(valid_lat_range)}"
+                                f"{safe_label(context.lat_range)}"
                                 f"_lon_"
-                                f"{safe_label(valid_lon_range)}"
+                                f"{safe_label(context.lon_range)}"
                             )
                             / metric
                             / METRIC_AGG_MODE
@@ -3321,8 +3148,8 @@ def main() -> None:
                         filename = (
                             f"{common_s.var_fc}_"
                             f"{metric}_"
-                            f"{safe_label(period_dim)}_"
-                            f"{leadtime_label}.png"
+                            f"{safe_label(comparison_variant)}_"
+                            f"{LEADTIME_AGG_MODE}lt.png"
                         )
 
                         out_file = (
@@ -3337,844 +3164,564 @@ def main() -> None:
                         ):
                             continue
 
-                        print(f"Saving combined climatological profile {out_file}")
+                        print(f"Saving combined comparison profile {out_file}")
 
-                        plot_das = climatological_das
-                        plot_models_current = available_models
-                        plot_labels_current = tuple(
-                            MODEL_LABELS.get(model, model)
-                            for model in available_models
-                        )
-                        plot_das_member = climatological_das_member
-                        plot_colors = comparison_colors
-                        plot_linestyles = comparison_linestyles
-                        plot_select_dim = leadtime_agg_coord
-                        plot_select_value = lead_values[0]
-                        plot_select_unit = LEADTIME_UNITS.value
-
-                        if combined:
-                            (
-                                plot_das,
-                                plot_models_current,
-                                plot_labels_current,
-                                plot_das_member,
-                                plot_colors,
-                                plot_linestyles,
-                            ) = expand_climatological_leadtimes(
-                                climatological_das,
-                                available_models,
-                                lead_values,
-                                leadtime_dim=leadtime_agg_coord,
-                                leadtime_unit=LEADTIME_UNITS.value,
-                                color_mode=COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_COLORS,
-                                shade_range=COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_SHADE_RANGE,
-                                labels=plot_labels_current,
-                                das_member=climatological_das_member,
-                                model_colors=comparison_colors,
-                                model_linestyles=comparison_linestyles,
-                            )
-
-                            plot_select_dim = None
-                            plot_select_value = "all"
-                            plot_select_unit = None
-
-                        plot_profile(
-                            das=plot_das,
+                        plot_metric_profile(
+                            das=comparison_das,
                             var=common_s.var_fc,
                             metric=metric,
-                            models=plot_models_current,
-                            labels=plot_labels_current,
+                            models=comparison_models,
+                            labels=comparison_models,
                             out_file=out_file,
-                            time_range=valid_time_range,
-                            das_member=plot_das_member,
-                            profile_dim=period_dim,
-                            profile_label=period_profile_label,
-                            select_dim=plot_select_dim,
-                            select_value=plot_select_value,
-                            select_unit=plot_select_unit,
-                            plot_single_members=PLOT_PHYSICAL_MEMBERS,
+                            time_range=context.time_range,
+                            das_member=[
+                                None
+                                for _
+                                in comparison_das
+                            ],
+                            profile_dim=leadtime_agg_coord,
+                            profile_label=context.leadtime_label,
+                            select_value=period_value,
+                            select_dim=period_dim,
+                            select_unit=context.clim_period.value,
+                            plot_single_members=False,
                             plot_legend=PLOT_LEGEND,
-                            model_colors=plot_colors,
-                            model_linestyles=plot_linestyles,
+                            improvement_unit=improvement_unit,
+                            model_colors=comparison_colors,
+                            model_linestyles=comparison_linestyles,
                             ylim=get_profile_ylim(
                                 PROFILE_YLIMS,
                                 metric,
-                                variant="absolute",
+                                variant=variant,
                             ),
                             **combined_profile_kwargs,
                         )
 
                         n += 1
 
-            # ==================================================
-            # Combined comparison profiles
-            #
-            # "mlfc" in model_comparisons represents each
-            # selected experiment independently.
-            # ==================================================
+                    # ----------------------------------
+                    # Climatological-period profiles
+                    # ----------------------------------
 
-            for (
-                baseline_model,
-                target_model,
-            ) in MODEL_COMPARISONS:
-
-                # ----------------------------------------------
-                # Multiple ML experiments against common
-                # baseline.
-                # ----------------------------------------------
-
-                if target_model == "mlfc":
-
-                    if (
-                        baseline_model
-                        not in das_by_model
-                    ):
-                        continue
-
-                    baseline_ds = (
-                        comparison_source_by_model[
-                            baseline_model
+                    if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES:
+                        climatological_comparison_das = [
+                            prepare_climatological_profile_da(
+                                da,
+                                period_dim=period_dim,
+                                clim_period=context.clim_period,
+                            )
+                            for da in comparison_das
                         ]
-                    )
 
-                    for metric in METRICS:
-
-                        if (
-                            metric
-                            == "rank_histogram"
-                        ):
-                            continue
-
-                        if metric not in baseline_ds:
-                            continue
-
-                        comparison_by_variant: dict[
-                            str,
-                            list[
-                                tuple[
-                                    str,
-                                    xr.DataArray,
-                                ]
-                            ],
-                        ] = {}
-
-
-                        for (
-                            experiment_label
-                        ) in group_comparison_labels:
-
-                            if (
-                                experiment_label
-                                not in das_by_model
-                            ):
-                                continue
-
-                            target_ds = (
-                                comparison_source_by_model[
-                                    experiment_label
-                                ]
-                            )
-
-                            if (
-                                metric
-                                not in target_ds
-                            ):
-                                continue
-
-                            improvements = (
-                                get_aggregated_metric_improvements(
-                                    baseline_ds,
-                                    target_ds,
-                                    metric=metric,
-                                    baseline_model=baseline_model,
-                                    target_model=experiment_label,
-                                    an=group["spatial_reference"],
-                                    metric_agg_mode=METRIC_AGG_MODE,
-                                    improvement_agg_mode=IMPROVEMENT_AGG_MODE,
-                                    improvement_statistics=IMPROVEMENT_STATISTICS,
-                                )
-                            )
-
-                            for (
-                                generated_name,
-                                comparison_da,
-                            ) in improvements.items():
-
-                                variant = (
-                                    get_improvement_variant(
-                                        generated_name
-                                    )
-                                )
-
-                                comparison_by_variant.setdefault(
-                                    variant,
-                                    [],
-                                ).append(
-                                    (
-                                        experiment_label,
-                                        comparison_da,
-                                    )
-                                )
-
-                        for (
-                            variant,
-                            entries,
-                        ) in (
-                            comparison_by_variant.items()
-                        ):
-
-                            if not entries:
-                                continue
-
-                            comparison_models = tuple(
-                                label
-                                for label, _
-                                in entries
-                            )
-
-                            comparison_das = [
-                                da
-                                for _, da
-                                in entries
+                        leadtime_groups = (
+                            [combined_experiment_climatological_profile_leadtimes]
+                            if COMBINE_COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
+                            else [
+                                [lead_value]
+                                for lead_value in combined_experiment_climatological_profile_leadtimes
                             ]
+                        )
 
-                            comparison_variant = (
-                                f"{target_model}_vs_"
-                                f"{baseline_model}_"
-                                f"{variant}"
+                        for lead_values in leadtime_groups:
+                            if not lead_values:
+                                continue
+
+                            combined = len(lead_values) > 1
+
+                            leadtime_label = (
+                                "all_leadtimes"
+                                if combined
+                                else f"leadtime_{safe_label(lead_values[0])}"
                             )
 
-                            improvement_unit = IMPROVEMENT_UNITS[variant]
-
-                            # ----------------------------------
-                            # Experiment-axis comparison profile
-                            # ----------------------------------
-
-                            if PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES:
-                                leadtime_groups = (
-                                    [experiment_axis_leadtimes]
-                                    if COMBINE_COMBINED_EXPERIMENT_AXIS_LEADTIMES
-                                    else [[lead] for lead in experiment_axis_leadtimes]
+                            common_path = (
+                                Path("profiles")
+                                / COMBINED_PLOT_FOLDER
+                                / comparison_name
+                                / "climatology"
+                                / "comparisons"
+                                / safe_label(
+                                    comparison_variant
                                 )
-                                for period_value in available_periods:
-                                    for lead_values in leadtime_groups:
-                                        if not lead_values:
-                                            continue
-                                        combined = len(lead_values) > 1
-                                        leadtime_label = (
-                                            "all_leadtimes" if combined
-                                            else f"leadtime_{safe_label(lead_values[0])}"
-                                        )
-                                        plot_das, plot_models, plot_labels, plot_colors = (
-                                            build_experiment_axis_leadtime_curves(
-                                                entries,
-                                                lead_values=lead_values,
-                                                period_dim=period_dim,
-                                                period_value=period_value,
-                                                leadtime_dim=leadtime_agg_coord,
-                                                leadtime_unit=LEADTIME_UNITS.value,
-                                                sort_numeric=COMBINED_EXPERIMENT_AXIS_SORT_NUMERIC,
-                                                color_mode=COMBINED_EXPERIMENT_AXIS_LEADTIME_COLORS,
-                                            )
-                                        )
-
-                                        common_path = (
-                                            Path("profiles")
-                                            / COMBINED_PLOT_FOLDER
-                                            / COMPARISON_NAME
-                                            / "experiment_axis"
-                                            / "comparisons"
-                                            / safe_label(comparison_variant)
-                                            / safe_label(period_dim)
-                                            / safe_label(period_value)
-                                            / leadtime_label
-                                            / (
-                                                f"time_{safe_label(valid_time_range)}"
-                                                f"_lat_{safe_label(valid_lat_range)}"
-                                                f"_lon_{safe_label(valid_lon_range)}"
-                                            )
-                                            / metric
-                                            / METRIC_AGG_MODE
-                                            / IMPROVEMENT_AGG_MODE
-                                        )
-
-                                        filename = (
-                                            f"{common_s.var_fc}_{metric}_"
-                                            f"{safe_label(comparison_variant)}_"
-                                            f"experiment_axis_{leadtime_label}.png"
-                                        )
-
-                                        out_file = COMMON_PLOT_DIR / common_path / filename
-                                        if out_file.exists() and not REGENERATE_PLOTS:
-                                            continue
-
-                                        print(f"Saving combined comparison experiment-axis profile {out_file}")
-
-                                        plot_profile(
-                                            das=plot_das if combined else plot_das[0],
-                                            var=common_s.var_fc,
-                                            metric=metric,
-                                            models=plot_models if combined else "mlfc",
-                                            labels=plot_labels if combined else "MLFC",
-                                            out_file=out_file,
-                                            time_range=valid_time_range,
-                                            title_suffix=(
-                                                f" · Lead time {lead_values[0]}{LEADTIME_UNITS.value}"
-                                                if not combined else ""
-                                            ),
-                                            neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
-                                            neural_spread_alpha=NEURAL_SPREAD_ALPHA,
-                                            profile_dim="experiment",
-                                            legend_descriptions=comparison_descriptions_by_index,
-                                            profile_label=(
-                                                COMBINED_EXPERIMENT_AXIS_LABEL
-                                                if COMBINED_EXPERIMENT_AXIS_LABEL is not None
-                                                else COMPARISON_NAME.replace("_", " ").capitalize()
-                                            ),
-                                            select_dim=None,
-                                            select_value="all",
-                                            profile_markers=True,
-                                            profile_point_colors=None if combined else comparison_colors,
-                                            model_colors=plot_colors if combined else None,
-                                            profile_connect=COMBINED_EXPERIMENT_AXIS_CONNECT,
-                                            profile_tick_rotation=COMBINED_EXPERIMENT_AXIS_TICK_ROTATION,
-                                            profile_zero_line=False,
-                                            improvement_unit=improvement_unit,
-                                            plot_legend=(
-                                                PLOT_LEGEND
-                                                and (combined or COMPARISON_LABEL_USE_INDEX)
-                                            ),
-                                            ylim=get_profile_ylim(
-                                                PROFILE_YLIMS, metric, variant=variant,
-                                            ),
-                                            **plot_kwargs,
-                                        )
-                                        n += 1
-
-                            for (
-                                period_value
-                            ) in leadtime_profile_periods:
-
-                                common_path = (
-                                    Path("profiles")
-                                    / COMBINED_PLOT_FOLDER
-                                    / COMPARISON_NAME
-                                    / "comparisons"
-                                    / safe_label(
-                                        comparison_variant
-                                    )
-                                    / safe_label(period_dim)
-                                    / safe_label(
-                                        period_value
-                                    )
-                                    / (
-                                        f"time_"
-                                        f"{safe_label(valid_time_range)}"
-                                        f"_lat_"
-                                        f"{safe_label(valid_lat_range)}"
-                                        f"_lon_"
-                                        f"{safe_label(valid_lon_range)}"
-                                    )
-                                    / metric
-                                    / METRIC_AGG_MODE
-                                    / IMPROVEMENT_AGG_MODE
+                                / leadtime_label
+                                / (
+                                    f"time_"
+                                    f"{safe_label(context.time_range)}"
+                                    f"_lat_"
+                                    f"{safe_label(context.lat_range)}"
+                                    f"_lon_"
+                                    f"{safe_label(context.lon_range)}"
                                 )
+                                / metric
+                                / METRIC_AGG_MODE
+                                / IMPROVEMENT_AGG_MODE
+                            )
 
-                                filename = (
-                                    f"{common_s.var_fc}_"
-                                    f"{metric}_"
-                                    f"{safe_label(comparison_variant)}_"
-                                    f"{LEADTIME_AGG_MODE}lt.png"
-                                )
+                            filename = (
+                                f"{common_s.var_fc}_"
+                                f"{metric}_"
+                                f"{safe_label(comparison_variant)}_"
+                                f"{safe_label(period_dim)}_"
+                                f"{leadtime_label}.png"
+                            )
 
-                                out_file = (
-                                    COMMON_PLOT_DIR
-                                    / common_path
-                                    / filename
-                                )
+                            out_file = (
+                                COMMON_PLOT_DIR
+                                / common_path
+                                / filename
+                            )
 
-                                if (
-                                    out_file.exists()
-                                    and not REGENERATE_PLOTS
-                                ):
-                                    continue
+                            if (
+                                out_file.exists()
+                                and not REGENERATE_PLOTS
+                            ):
+                                continue
 
-                                print(f"Saving combined comparison profile {out_file}")
+                            print(f"Saving combined climatological comparison profile {out_file}")
 
-                                plot_profile(
-                                    das=comparison_das,
-                                    var=common_s.var_fc,
-                                    metric=metric,
-                                    models=comparison_models,
-                                    labels=comparison_models,
-                                    out_file=out_file,
-                                    time_range=valid_time_range,
-                                    das_member=[
-                                        None
-                                        for _
-                                        in comparison_das
-                                    ],
-                                    profile_dim=leadtime_agg_coord,
-                                    profile_label=LEADTIME_PROFILE_LABEL,
-                                    select_value=period_value,
-                                    select_dim=period_dim,
-                                    select_unit=CLIM_PERIOD.value,
-                                    plot_single_members=False,
-                                    plot_legend=PLOT_LEGEND,
-                                    improvement_unit=improvement_unit,
+                            plot_das = climatological_comparison_das
+                            plot_models_current = comparison_models
+                            plot_labels_current = comparison_models
+                            plot_colors = comparison_colors
+                            plot_linestyles = comparison_linestyles
+                            plot_select_dim = leadtime_agg_coord
+                            plot_select_value = lead_values[0]
+                            plot_select_unit = context.leadtime_unit.value
+
+                            if combined:
+                                (
+                                    plot_das,
+                                    plot_models_current,
+                                    plot_labels_current,
+                                    _,
+                                    plot_colors,
+                                    plot_linestyles,
+                                ) = expand_climatological_leadtimes(
+                                    climatological_comparison_das,
+                                    comparison_models,
+                                    lead_values,
+                                    leadtime_dim=leadtime_agg_coord,
+                                    leadtime_unit=context.leadtime_unit.value,
+                                    color_mode=(
+                                        COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_COLORS
+                                    ),
+                                    labels=plot_labels_current,
                                     model_colors=comparison_colors,
                                     model_linestyles=comparison_linestyles,
-                                    ylim=get_profile_ylim(
-                                        PROFILE_YLIMS,
-                                        metric,
-                                        variant=variant,
-                                    ),
-                                    **combined_profile_kwargs,
                                 )
 
-                                n += 1
+                                plot_select_dim = None
+                                plot_select_value = "all"
+                                plot_select_unit = None
 
-                            # ----------------------------------
-                            # Climatological-period profiles
-                            # ----------------------------------
-
-                            if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES:
-                                climatological_comparison_das = [
-                                    prepare_climatological_profile_da(
-                                        da,
-                                        period_dim=period_dim,
-                                        clim_period=CLIM_PERIOD,
-                                    )
-                                    for da in comparison_das
-                                ]
-
-                                leadtime_groups = (
-                                    [combined_experiment_climatological_profile_leadtimes]
-                                    if COMBINE_COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
-                                    else [
-                                        [lead_value]
-                                        for lead_value in combined_experiment_climatological_profile_leadtimes
-                                    ]
-                                )
-
-                                for lead_values in leadtime_groups:
-
-                                    combined = len(lead_values) > 1
-
-                                    leadtime_label = (
-                                        "all_leadtimes"
-                                        if combined
-                                        else f"leadtime_{safe_label(lead_values[0])}"
-                                    )
-
-                                    common_path = (
-                                        Path("profiles")
-                                        / COMBINED_PLOT_FOLDER
-                                        / COMPARISON_NAME
-                                        / "climatology"
-                                        / "comparisons"
-                                        / safe_label(
-                                            comparison_variant
-                                        )
-                                        / leadtime_label
-                                        / (
-                                            f"time_"
-                                            f"{safe_label(valid_time_range)}"
-                                            f"_lat_"
-                                            f"{safe_label(valid_lat_range)}"
-                                            f"_lon_"
-                                            f"{safe_label(valid_lon_range)}"
-                                        )
-                                        / metric
-                                        / METRIC_AGG_MODE
-                                        / IMPROVEMENT_AGG_MODE
-                                    )
-
-                                    filename = (
-                                        f"{common_s.var_fc}_"
-                                        f"{metric}_"
-                                        f"{safe_label(comparison_variant)}_"
-                                        f"{safe_label(period_dim)}_"
-                                        f"{leadtime_label}.png"
-                                    )
-
-                                    out_file = (
-                                        COMMON_PLOT_DIR
-                                        / common_path
-                                        / filename
-                                    )
-
-                                    if (
-                                        out_file.exists()
-                                        and not REGENERATE_PLOTS
-                                    ):
-                                        continue
-
-                                    print(f"Saving combined climatological comparison profile {out_file}")
-
-                                    plot_das = climatological_comparison_das
-                                    plot_models_current = comparison_models
-                                    plot_labels_current = comparison_models
-                                    plot_colors = comparison_colors
-                                    plot_linestyles = comparison_linestyles
-                                    plot_select_dim = leadtime_agg_coord
-                                    plot_select_value = lead_values[0]
-                                    plot_select_unit = LEADTIME_UNITS.value
-
-                                    if combined:
-                                        (
-                                            plot_das,
-                                            plot_models_current,
-                                            plot_labels_current,
-                                            _,
-                                            plot_colors,
-                                            plot_linestyles,
-                                        ) = expand_climatological_leadtimes(
-                                            climatological_comparison_das,
-                                            comparison_models,
-                                            lead_values,
-                                            leadtime_dim=leadtime_agg_coord,
-                                            leadtime_unit=LEADTIME_UNITS.value,
-                                            color_mode=(
-                                                COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIME_COLORS
-                                            ),
-                                            labels=plot_labels_current,
-                                            model_colors=comparison_colors,
-                                            model_linestyles=comparison_linestyles,
-                                        )
-
-                                        plot_select_dim = None
-                                        plot_select_value = "all"
-                                        plot_select_unit = None
-
-                                    plot_profile(
-                                        das=plot_das,
-                                        var=common_s.var_fc,
-                                        metric=metric,
-                                        models=plot_models_current,
-                                        labels=plot_labels_current,
-                                        out_file=out_file,
-                                        time_range=valid_time_range,
-                                        das_member=[None] * len(plot_das),
-                                        profile_dim=period_dim,
-                                        profile_label=period_profile_label,
-                                        select_dim=plot_select_dim,
-                                        select_value=plot_select_value,
-                                        select_unit=plot_select_unit,
-                                        plot_single_members=False,
-                                        plot_legend=PLOT_LEGEND,
-                                        improvement_unit=improvement_unit,
-                                        model_colors=plot_colors,
-                                        model_linestyles=plot_linestyles,
-                                        ylim=get_profile_ylim(
-                                            PROFILE_YLIMS,
-                                            metric,
-                                            variant=variant,
-                                        ),
-                                        **combined_profile_kwargs,
-                                    )
-
-                                    n += 1
-
-                # ----------------------------------------------
-                # Comparison between common non-ML models,
-                # e.g. FC -> clim-FC.
-                # ----------------------------------------------
-
-                else:
-
-                    if (
-                        baseline_model
-                        not in das_by_model
-                    ):
-                        continue
-
-                    if (
-                        target_model
-                        not in das_by_model
-                    ):
-                        continue
-
-                    baseline_ds = (
-                        comparison_source_by_model[
-                            baseline_model
-                        ]
-                    )
-
-                    target_ds = (
-                        comparison_source_by_model[
-                            target_model
-                        ]
-                    )
-
-                    comparison_metrics = [
-                        metric
-                        for metric in METRICS
-                        if (
-                            metric
-                            != "rank_histogram"
-                            and metric
-                            in baseline_ds
-                            and metric
-                            in target_ds
-                        )
-                    ]
-
-                    for metric in comparison_metrics:
-
-                        improvements = (
-                            get_aggregated_metric_improvements(
-                                baseline_ds,
-                                target_ds,
+                            plot_metric_profile(
+                                das=plot_das,
+                                var=common_s.var_fc,
                                 metric=metric,
-                                baseline_model=baseline_model,
-                                target_model=target_model,
-                                an=group["spatial_reference"],
-                                metric_agg_mode=METRIC_AGG_MODE,
-                                improvement_agg_mode=IMPROVEMENT_AGG_MODE,
-                                improvement_statistics=IMPROVEMENT_STATISTICS,
+                                models=plot_models_current,
+                                labels=plot_labels_current,
+                                out_file=out_file,
+                                time_range=context.time_range,
+                                das_member=[None] * len(plot_das),
+                                profile_dim=period_dim,
+                                profile_label=context.period_label,
+                                select_dim=plot_select_dim,
+                                select_value=plot_select_value,
+                                select_unit=plot_select_unit,
+                                plot_single_members=False,
+                                plot_legend=PLOT_LEGEND,
+                                improvement_unit=improvement_unit,
+                                model_colors=plot_colors,
+                                model_linestyles=plot_linestyles,
+                                ylim=get_profile_ylim(
+                                    PROFILE_YLIMS,
+                                    metric,
+                                    variant=variant,
+                                ),
+                                **combined_profile_kwargs,
+                            )
+
+                            n += 1
+
+        # ----------------------------------------------
+        # Comparison between common non-ML models, e.g. FC -> clim-FC.
+        # ----------------------------------------------
+
+        else:
+
+            if (
+                baseline_model
+                not in das_by_model
+            ):
+                continue
+
+            if (
+                target_model
+                not in das_by_model
+            ):
+                continue
+
+            baseline_ds = (
+                comparison_source_by_model[
+                    baseline_model
+                ]
+            )
+
+            target_ds = (
+                comparison_source_by_model[
+                    target_model
+                ]
+            )
+
+            comparison_metrics = [
+                metric
+                for metric in METRICS
+                if (
+                    metric
+                    != "rank_histogram"
+                    and metric
+                    in baseline_ds
+                    and metric
+                    in target_ds
+                )
+            ]
+
+            for metric in comparison_metrics:
+
+                improvements = (
+                    get_aggregated_metric_improvements(
+                        baseline_ds,
+                        target_ds,
+                        metric=metric,
+                        baseline_model=baseline_model,
+                        target_model=target_model,
+                        an=data.an,
+                        metric_agg_mode=METRIC_AGG_MODE,
+                        improvement_agg_mode=IMPROVEMENT_AGG_MODE,
+                        improvement_statistics=IMPROVEMENT_STATISTICS,
+                    )
+                )
+
+                for (
+                    comparison_model,
+                    comparison_da,
+                ) in improvements.items():
+
+                    (
+                        variant,
+                        improvement_unit,
+                        comparison_label,
+                    ) = get_comparison_plot_meta(
+                        baseline_model,
+                        target_model,
+                        comparison_model,
+                        COMPARISON_LABELS_MAP,
+                    )
+
+                    for (
+                        period_value
+                    ) in leadtime_profile_periods:
+
+                        common_path = (
+                            Path("profiles")
+                            / COMBINED_PLOT_FOLDER
+                            / comparison_name
+                            / "comparisons"
+                            / safe_label(
+                                comparison_model
+                            )
+                            / safe_label(period_dim)
+                            / safe_label(
+                                period_value
+                            )
+                            / (
+                                f"time_"
+                                f"{safe_label(context.time_range)}"
+                                f"_lat_"
+                                f"{safe_label(context.lat_range)}"
+                                f"_lon_"
+                                f"{safe_label(context.lon_range)}"
+                            )
+                            / metric
+                            / METRIC_AGG_MODE
+                            / IMPROVEMENT_AGG_MODE
+                        )
+
+                        filename = (
+                            f"{common_s.var_fc}_"
+                            f"{metric}_"
+                            f"{safe_label(comparison_model)}_"
+                            f"{LEADTIME_AGG_MODE}lt.png"
+                        )
+
+                        out_file = (
+                            COMMON_PLOT_DIR
+                            / common_path
+                            / filename
+                        )
+
+                        if (
+                            out_file.exists()
+                            and not REGENERATE_PLOTS
+                        ):
+                            continue
+
+                        print(f"Saving combined comparison profile {out_file}")
+
+                        plot_metric_profile(
+                            das=[
+                                comparison_da
+                            ],
+                            var=common_s.var_fc,
+                            metric=metric,
+                            models=(
+                                comparison_model,
+                            ),
+                            labels=(comparison_label,),
+                            out_file=out_file,
+                            time_range=context.time_range,
+                            das_member=[None],
+                            profile_dim=leadtime_agg_coord,
+                            profile_label=context.leadtime_label,
+                            select_value=period_value,
+                            select_dim=period_dim,
+                            select_unit=context.clim_period.value,
+                            plot_single_members=False,
+                            plot_legend=PLOT_LEGEND,
+                            improvement_unit=improvement_unit,
+                            ylim=get_profile_ylim(
+                                PROFILE_YLIMS,
+                                metric,
+                                variant=variant,
+                            ),
+                            **combined_profile_kwargs,
+                        )
+
+                        n += 1
+
+                    # ----------------------------------
+                    # Climatological-period profile
+                    # ----------------------------------
+
+                    if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES:
+                        climatological_comparison_da = (
+                            prepare_climatological_profile_da(
+                                comparison_da,
+                                period_dim=period_dim,
+                                clim_period=context.clim_period,
                             )
                         )
 
-                        for (
-                            comparison_model,
-                            comparison_da,
-                        ) in improvements.items():
+                        leadtime_groups = (
+                            [combined_experiment_climatological_profile_leadtimes]
+                            if COMBINE_COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
+                            else [
+                                [lead_value]
+                                for lead_value in combined_experiment_climatological_profile_leadtimes
+                            ]
+                        )
 
-                            (
-                                variant,
-                                improvement_unit,
-                                comparison_label,
-                            ) = get_comparison_plot_meta(
-                                baseline_model,
-                                target_model,
-                                comparison_model,
-                                COMPARISON_LABELS_MAP,
+                        for lead_values in leadtime_groups:
+                            if not lead_values:
+                                continue
+
+                            combined = len(lead_values) > 1
+
+                            leadtime_label = (
+                                "all_leadtimes"
+                                if combined
+                                else f"leadtime_{safe_label(lead_values[0])}"
                             )
 
-                            for (
-                                period_value
-                            ) in leadtime_profile_periods:
+                            common_path = (
+                                Path("profiles")
+                                / COMBINED_PLOT_FOLDER
+                                / comparison_name
+                                / "climatology"
+                                / "comparisons"
+                                / safe_label(
+                                    comparison_model
+                                )
+                                / leadtime_label
+                                / (
+                                    f"time_"
+                                    f"{safe_label(context.time_range)}"
+                                    f"_lat_"
+                                    f"{safe_label(context.lat_range)}"
+                                    f"_lon_"
+                                    f"{safe_label(context.lon_range)}"
+                                )
+                                / metric
+                                / METRIC_AGG_MODE
+                                / IMPROVEMENT_AGG_MODE
+                            )
 
-                                common_path = (
-                                    Path("profiles")
-                                    / COMBINED_PLOT_FOLDER
-                                    / COMPARISON_NAME
-                                    / "comparisons"
-                                    / safe_label(
-                                        comparison_model
-                                    )
-                                    / safe_label(period_dim)
-                                    / safe_label(
-                                        period_value
-                                    )
-                                    / (
-                                        f"time_"
-                                        f"{safe_label(valid_time_range)}"
-                                        f"_lat_"
-                                        f"{safe_label(valid_lat_range)}"
-                                        f"_lon_"
-                                        f"{safe_label(valid_lon_range)}"
-                                    )
-                                    / metric
-                                    / METRIC_AGG_MODE
-                                    / IMPROVEMENT_AGG_MODE
+                            filename = (
+                                f"{common_s.var_fc}_"
+                                f"{metric}_"
+                                f"{safe_label(comparison_model)}_"
+                                f"{safe_label(period_dim)}_"
+                                f"{leadtime_label}.png"
+                            )
+
+                            out_file = (
+                                COMMON_PLOT_DIR
+                                / common_path
+                                / filename
+                            )
+
+                            if (
+                                out_file.exists()
+                                and not REGENERATE_PLOTS
+                            ):
+                                continue
+
+                            print(f"Saving combined climatological comparison profile {out_file}")
+
+                            plot_das = [
+                                climatological_comparison_da
+                            ]
+                            plot_models_current = (
+                                comparison_model,
+                            )
+                            plot_labels_current = (comparison_label,)
+                            plot_colors = None
+                            plot_select_dim = leadtime_agg_coord
+                            plot_select_value = lead_values[0]
+                            plot_select_unit = context.leadtime_unit.value
+
+                            if combined:
+                                (
+                                    plot_das,
+                                    plot_models_current,
+                                    plot_labels_current,
+                                    _,
+                                    plot_colors,
+                                    _,
+                                ) = expand_climatological_leadtimes(
+                                    plot_das,
+                                    plot_models_current,
+                                    lead_values,
+                                    leadtime_dim=leadtime_agg_coord,
+                                    leadtime_unit=context.leadtime_unit.value,
+                                    labels=plot_labels_current,
                                 )
 
-                                filename = (
-                                    f"{common_s.var_fc}_"
-                                    f"{metric}_"
-                                    f"{safe_label(comparison_model)}_"
-                                    f"{LEADTIME_AGG_MODE}lt.png"
-                                )
+                                plot_select_dim = None
+                                plot_select_value = "all"
+                                plot_select_unit = None
 
-                                out_file = (
-                                    COMMON_PLOT_DIR
-                                    / common_path
-                                    / filename
-                                )
+                            plot_metric_profile(
+                                das=plot_das,
+                                var=common_s.var_fc,
+                                metric=metric,
+                                models=plot_models_current,
+                                labels=plot_labels_current,
+                                out_file=out_file,
+                                time_range=context.time_range,
+                                das_member=[None] * len(plot_das),
+                                profile_dim=period_dim,
+                                profile_label=context.period_label,
+                                select_dim=plot_select_dim,
+                                select_value=plot_select_value,
+                                select_unit=plot_select_unit,
+                                plot_single_members=False,
+                                plot_legend=PLOT_LEGEND,
+                                improvement_unit=improvement_unit,
+                                model_colors=plot_colors,
+                                ylim=get_profile_ylim(
+                                    PROFILE_YLIMS,
+                                    metric,
+                                    variant=variant,
+                                ),
+                                **combined_profile_kwargs,
+                            )
 
-                                if (
-                                    out_file.exists()
-                                    and not REGENERATE_PLOTS
-                                ):
-                                    continue
+                            n += 1
 
-                                print(f"Saving combined comparison profile {out_file}")
+    return n
 
-                                plot_profile(
-                                    das=[
-                                        comparison_da
-                                    ],
-                                    var=common_s.var_fc,
-                                    metric=metric,
-                                    models=(
-                                        comparison_model,
-                                    ),
-                                    labels=(comparison_label,),
-                                    out_file=out_file,
-                                    time_range=valid_time_range,
-                                    das_member=[None],
-                                    profile_dim=leadtime_agg_coord,
-                                    profile_label=LEADTIME_PROFILE_LABEL,
-                                    select_value=period_value,
-                                    select_dim=period_dim,
-                                    select_unit=CLIM_PERIOD.value,
-                                    plot_single_members=False,
-                                    plot_legend=PLOT_LEGEND,
-                                    improvement_unit=improvement_unit,
-                                    ylim=get_profile_ylim(
-                                        PROFILE_YLIMS,
-                                        metric,
-                                        variant=variant,
-                                    ),
-                                    **combined_profile_kwargs,
-                                )
+# ==========================================================
+# Main
+# ==========================================================
 
-                                n += 1
-
-                            # ----------------------------------
-                            # Climatological-period profile
-                            # ----------------------------------
-
-                            if PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES:
-                                climatological_comparison_da = (
-                                    prepare_climatological_profile_da(
-                                        comparison_da,
-                                        period_dim=period_dim,
-                                        clim_period=CLIM_PERIOD,
-                                    )
-                                )
-
-                                leadtime_groups = (
-                                    [combined_experiment_climatological_profile_leadtimes]
-                                    if COMBINE_COMBINED_EXPERIMENT_CLIMATOLOGICAL_LEADTIMES
-                                    else [
-                                        [lead_value]
-                                        for lead_value in combined_experiment_climatological_profile_leadtimes
-                                    ]
-                                )
-
-                                for lead_values in leadtime_groups:
-
-                                    combined = len(lead_values) > 1
-
-                                    leadtime_label = (
-                                        "all_leadtimes"
-                                        if combined
-                                        else f"leadtime_{safe_label(lead_values[0])}"
-                                    )
-
-                                    common_path = (
-                                        Path("profiles")
-                                        / COMBINED_PLOT_FOLDER
-                                        / COMPARISON_NAME
-                                        / "climatology"
-                                        / "comparisons"
-                                        / safe_label(
-                                            comparison_model
-                                        )
-                                        / leadtime_label
-                                        / (
-                                            f"time_"
-                                            f"{safe_label(valid_time_range)}"
-                                            f"_lat_"
-                                            f"{safe_label(valid_lat_range)}"
-                                            f"_lon_"
-                                            f"{safe_label(valid_lon_range)}"
-                                        )
-                                        / metric
-                                        / METRIC_AGG_MODE
-                                        / IMPROVEMENT_AGG_MODE
-                                    )
-
-                                    filename = (
-                                        f"{common_s.var_fc}_"
-                                        f"{metric}_"
-                                        f"{safe_label(comparison_model)}_"
-                                        f"{safe_label(period_dim)}_"
-                                        f"{leadtime_label}.png"
-                                    )
-
-                                    out_file = (
-                                        COMMON_PLOT_DIR
-                                        / common_path
-                                        / filename
-                                    )
-
-                                    if (
-                                        out_file.exists()
-                                        and not REGENERATE_PLOTS
-                                    ):
-                                        continue
-
-                                    print(f"Saving combined climatological comparison profile {out_file}")
-
-                                    plot_das = [
-                                        climatological_comparison_da
-                                    ]
-                                    plot_models_current = (
-                                        comparison_model,
-                                    )
-                                    plot_labels_current = (comparison_label,)
-                                    plot_colors = None
-                                    plot_select_dim = leadtime_agg_coord
-                                    plot_select_value = lead_values[0]
-                                    plot_select_unit = LEADTIME_UNITS.value
-
-                                    if combined:
-                                        (
-                                            plot_das,
-                                            plot_models_current,
-                                            plot_labels_current,
-                                            _,
-                                            plot_colors,
-                                            _,
-                                        ) = expand_climatological_leadtimes(
-                                            plot_das,
-                                            plot_models_current,
-                                            lead_values,
-                                            leadtime_dim=leadtime_agg_coord,
-                                            leadtime_unit=LEADTIME_UNITS.value,
-                                            labels=plot_labels_current,
-                                        )
-
-                                        plot_select_dim = None
-                                        plot_select_value = "all"
-                                        plot_select_unit = None
-
-                                    plot_profile(
-                                        das=plot_das,
-                                        var=common_s.var_fc,
-                                        metric=metric,
-                                        models=plot_models_current,
-                                        labels=plot_labels_current,
-                                        out_file=out_file,
-                                        time_range=valid_time_range,
-                                        das_member=[None] * len(plot_das),
-                                        profile_dim=period_dim,
-                                        profile_label=period_profile_label,
-                                        select_dim=plot_select_dim,
-                                        select_value=plot_select_value,
-                                        select_unit=plot_select_unit,
-                                        plot_single_members=False,
-                                        plot_legend=PLOT_LEGEND,
-                                        improvement_unit=improvement_unit,
-                                        model_colors=plot_colors,
-                                        ylim=get_profile_ylim(
-                                            PROFILE_YLIMS,
-                                            metric,
-                                            variant=variant,
-                                        ),
-                                        **combined_profile_kwargs,
-                                    )
-
-                                    n += 1
-
-    print(
-        f"Done. Saved {n} plots."
+def main() -> None:
+    plot_individual = (
+        PLOT_INDIVIDUAL_LEADTIME_PROFILES
+        or PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES
     )
+    plot_combined_variables = (
+        PLOT_COMBINED_VARIABLE_LEADTIME_PROFILES
+        or PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES
+    )
+    plot_combined_experiments = (
+        PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES
+        or PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES
+        or PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES
+    )
+    if not (plot_individual or plot_combined_variables or plot_combined_experiments):
+        raise ValueError("No profile plot types enabled.")
 
+    root, settings = get_selection()
+    settings, common_times = get_common_evaluation_times(settings)
+    if not settings or common_times is None:
+        print("No completed experiments available.")
+        return
+    print(f"Found {len(settings)} matching completed experiment(s) in {root}")
+
+    plot_kwargs, profile_kwargs, combined_profile_kwargs = get_profile_kwargs()
+    comparison_name = COMPARISON_NAME if COMPARISON_NAME is not None else root.name
+    style = get_comparison_style(settings) if plot_combined_experiments else None
+
+    models = get_required_models(("fc", "mlfc", *PLOT_MODELS), MODEL_COMPARISONS)
+    if (
+        (plot_combined_variables and COMBINED_VARIABLE_SOURCE == "clim-fc")
+        or (
+            PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES
+            and "clim-fc" in COMBINED_EXPERIMENT_AXIS_REFERENCE_LINES
+        )
+    ):
+        models = get_required_models((*models, "clim-fc"))
+
+    metrics_to_compute = get_required_improvement_metrics(list(METRICS))
+    variable_groups: dict[tuple, VariableGroup] = {}
+    experiment_groups: dict[tuple, list[ProfileData]] = defaultdict(list)
+    n = 0
+
+    for s in settings:
+        data = prepare_profiles(
+            s,
+            common_times=common_times,
+            metrics=metrics_to_compute,
+            models=models,
+        )
+        if not data.metrics:
+            print(f"No metrics available for {s.output_name}")
+            continue
+        if plot_individual:
+            n += plot_individual_profiles(data, profile_kwargs)
+        if plot_combined_variables:
+            accumulate_combined_variables(data, variable_groups)
+        if plot_combined_experiments and "mlfc" in data.metrics:
+            key = (s.var_fc, s.region_name, data.context.group_key())
+            experiment_groups[key].append(data)
+
+    if plot_combined_variables:
+        n += plot_combined_variable_profiles(variable_groups, combined_profile_kwargs)
+    if plot_combined_experiments and style is not None:
+        n += plot_combined_experiment_profiles(
+            experiment_groups,
+            comparison_name=comparison_name,
+            style=style,
+            plot_kwargs=plot_kwargs,
+            combined_profile_kwargs=combined_profile_kwargs,
+        )
+
+    print(f"Done. Saved {n} plots.")
+
+# ==========================================================
+# Profile representation helpers
+# ==========================================================
 
 def get_period_profile_label(
     period_reference: str,
@@ -4207,7 +3754,6 @@ def get_period_profile_label(
     )
 
     return f"{reference_label} {period_label}"
-
 
 
 def get_improvement_variant(
@@ -4267,7 +3813,7 @@ def prepare_climatological_profile_da(
     """Prepare a metric DataArray for a climatological-period profile.
 
     The aggregate ``"all"`` period is removed. Month and day-of-year
-    coordinates are converted to integers so ``plot_profile`` can format the
+    coordinates are converted to integers so ``plot_metric_profile`` can format the
     climatological x axis correctly.
     """
     if da is None:
@@ -4366,7 +3912,7 @@ def get_leadtime_colors(
 def expand_climatological_leadtimes(
     das: Sequence[xr.DataArray],
     models: Sequence[str],
-    lead_values: Sequence[int | float],
+    lead_values: Sequence[str | int | float],
     *,
     leadtime_dim: str,
     leadtime_unit: str | None,
@@ -4478,7 +4024,7 @@ def expand_climatological_leadtimes(
 def build_experiment_axis_leadtime_curves(
     entries: Sequence[tuple[str, xr.DataArray]],
     *,
-    lead_values: Sequence[int | float],
+    lead_values: Sequence[str | int | float],
     period_dim: str,
     period_value: str,
     leadtime_dim: str,
@@ -4534,7 +4080,7 @@ def build_experiment_axis_leadtime_curves(
 
 
 def build_experiment_axis_da(
-    entries: list[tuple[str, xr.DataArray]],
+    entries: Sequence[tuple[str, xr.DataArray]],
     *,
     period_dim: str,
     period_value,

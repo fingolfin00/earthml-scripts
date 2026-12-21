@@ -1,50 +1,26 @@
+import json
 from pathlib import Path
 from typing import Literal
 
-import matplotlib.pyplot as plt
-from matplotlib.cm import ScalarMappable
-from matplotlib.colors import Normalize as MPLNormalize
+from selection import configure_matplotlib, get_selection
 
+configure_matplotlib()
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-
-from earthml import get_experiment_configs
+from earthml import FieldName, Settings, select_leadtimes
 from earthml.plots import safe_label
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize as MPLNormalize
 
 # ============================================================================
 # Configuration
 # ============================================================================
 
-# Seasonal
-EXP_NAME = "experiments"
-
-# Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_target"
-# EXP_NAME = "weather_atmo_architecture"
-
-EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
-)
-
-OUTPUT_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
-)
-
-# ----------------------------------------------------------------------------
-# Experiment selection
-# ----------------------------------------------------------------------------
-
-FILTERS = dict(
-    # var_fc="t2m",
-    # var_an="t2m",
-    region_name="ConUS",
-)
-
 # None -> all experiment leadtimes
-LEADTIMES: list[int] | None = [72]
+LEADTIMES: list[int] | None = None
+# LEADTIMES = [72]
 
 # Must match the split used by the radial-spectrum script.
 PLOT_SPLIT: Literal["train", "val", "test"] = "test"
@@ -61,26 +37,30 @@ LON_RANGE: tuple[float, float] | None = None
 # Spectral field / channel
 # ----------------------------------------------------------------------------
 
-SPECTRAL_FIELD: Literal[
-    "input",
-    "target",
-    "corrected",
-    "fc_error",
-    "mlfc_error",
-    "ideal_correction",
-    "ml_correction",
-] = "ideal_correction"
+# None discovers a unique completed configuration under the selected region.
+# If several exist, copy the relative configuration path printed in the error.
+SOURCE_CONFIGURATION: str | None = None
+# SOURCE_CONFIGURATION = (
+#     "reconstructed_baseline_neural_None_sample_None/"
+#     "bins_30_mean_removed_1_hann_1_normalized_1_threshold_0.5/"
+#     "performance_rmse_..."
+# )
 
-CHANNEL = 0
+SPECTRAL_FIELD: FieldName = "ideal_correction"
+CHANNEL = 0  # Saved channel coordinate, not positional index
 
 SPECTRAL_FIELD_LABELS = {
-    "input": "FC input",
-    "target": "AN target",
-    "corrected": "ML corrected FC",
-    "fc_error": "FC - AN",
-    "mlfc_error": "MLFC - AN",
-    "ideal_correction": "ideal correction (AN - FC)",
-    "ml_correction": "ML correction (MLFC - FC)",
+    "input": "NN input",
+    "baseline": "Reference baseline",
+    "target": "NN target",
+    "corrected": "NN prediction",
+    "input_error": "Baseline error",
+    "corrected_error": "Corrected error",
+    "ideal_correction": "Ideal correction",
+    "correction": "Applied correction",
+    "input_squared_error": "Baseline squared error",
+    "corrected_squared_error": "Corrected squared error",
+    "squared_error_improvement": "Squared error change",
 }
 
 # ----------------------------------------------------------------------------
@@ -124,15 +104,10 @@ REGENERATE_PLOTS = True
 # Input CSVs
 # ============================================================================
 
-def load_spectral_and_metric_data(
-    s,
-    leadtime: int,
-) -> tuple[pd.DataFrame, pd.DataFrame, Path]:
-    """Load per-initialization radial spectra and metric improvement."""
-
-    source_dir = (
-        OUTPUT_ROOT
-        / s.output_name
+def resolve_source_dir(s: Settings, leadtime: int) -> Path:
+    """Resolve one completed plot_spectra.py configuration without guessing."""
+    root = (
+        s.plot_dir
         / "normalized"
         / "radial_spectra"
         / PLOT_SPLIT
@@ -140,55 +115,74 @@ def load_spectral_and_metric_data(
         / f"lat_{safe_label(LAT_RANGE)}_lon_{safe_label(LON_RANGE)}"
     )
 
-    spectra_path = source_dir / "radial_power_spectra_by_time.csv"
-    metric_path = source_dir / "metric_improvement.csv"
-
-    if not spectra_path.exists():
-        raise FileNotFoundError(
-            "Radial-spectrum CSV not found. Run the radial-spectrum script first: "
-            f"{spectra_path}"
+    def completed(path: Path) -> bool:
+        return all(
+            (path / filename).is_file()
+            for filename in (
+                "spectra_config.json",
+                "radial_power_spectra_by_time.csv",
+                "metric_improvement.csv",
+            )
         )
 
-    if not metric_path.exists():
-        raise FileNotFoundError(
-            "Metric-improvement CSV not found. Run the radial-spectrum script with "
-            f"COMPUTE_PERFORMANCE=True first: {metric_path}"
-        )
+    if SOURCE_CONFIGURATION is not None:
+        relative = Path(SOURCE_CONFIGURATION)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("SOURCE_CONFIGURATION must be relative to the spectral region directory.")
+        path = root / relative
+        if not completed(path):
+            raise FileNotFoundError(f"Incomplete spectral configuration: {path}")
+        return path
 
-    spectra = pd.read_csv(
-        spectra_path,
-        parse_dates=["time"],
+    candidates = sorted(
+        path.parent for path in root.glob("*/*/performance_*/spectra_config.json")
+        if completed(path.parent)
     )
-
-    metric = pd.read_csv(
-        metric_path,
-        parse_dates=["time"],
-    )
-
-    required_spectral_columns = {
-        "time",
-        "field",
-        "channel",
-        "wavenumber",
-        "power",
-    }
-    missing = required_spectral_columns - set(spectra.columns)
-    if missing:
-        raise ValueError(
-            f"{spectra_path} is missing required columns: {sorted(missing)}"
+    if not candidates:
+        raise FileNotFoundError(
+            f"No completed spectral configuration in {root}. "
+            "Run plot_spectra.py with COMPUTE_PERFORMANCE=True first."
         )
-
-    required_metric_columns = {
-        "time",
-        "metric_improvement",
-    }
-    missing = required_metric_columns - set(metric.columns)
-    if missing:
+    if len(candidates) != 1:
+        options = "\n".join(f"  {path.relative_to(root)}" for path in candidates)
         raise ValueError(
-            f"{metric_path} is missing required columns: {sorted(missing)}"
+            f"Multiple spectral configurations in {root}. "
+            f"Set SOURCE_CONFIGURATION to one of:\n{options}"
         )
+    return candidates[0]
 
-    return spectra, metric, source_dir
+
+def load_spectral_and_metric_data(
+    s: Settings,
+    leadtime: int,
+) -> tuple[pd.DataFrame, pd.DataFrame, Path, str]:
+    """Read time-aggregated spectra and physical performance from one run."""
+    source_dir = resolve_source_dir(s, leadtime)
+    metadata = json.loads((source_dir / "spectra_config.json").read_text(encoding="utf-8"))
+    metric_name = metadata.get("performance_metric")
+    improvement_unit = metadata.get("performance_improvement_unit")
+    if not metric_name or not improvement_unit:
+        raise ValueError(f"Missing performance metadata in {source_dir}")
+    if metadata.get("performance_baseline") != "physical_fc_ensemble_mean":
+        raise ValueError(f"Unexpected performance baseline in {source_dir}")
+    spectra = pd.read_csv(source_dir / "radial_power_spectra_by_time.csv", parse_dates=["time"])
+    metric = pd.read_csv(source_dir / "metric_improvement.csv", parse_dates=["time"])
+    for frame, required in (
+        (spectra, {"time", "field", "channel", "wavenumber", "power", "split", "leadtime"}),
+        (metric, {"time", "metric_improvement"}),
+    ):
+        missing = required - set(frame.columns)
+        if missing or frame.empty:
+            raise ValueError(f"Empty or incomplete CSV in {source_dir}: missing {sorted(missing)}")
+        if frame["time"].isna().any():
+            raise ValueError(f"Invalid timestamps in {source_dir}")
+    if set(spectra["split"]) != {PLOT_SPLIT} or set(spectra["leadtime"]) != {leadtime}:
+        raise ValueError(f"Unexpected split or leadtime in {source_dir}")
+    if metric["time"].duplicated().any():
+        raise ValueError(f"Duplicate performance timestamps in {source_dir}")
+    if spectra.duplicated(["time", "field", "channel", "wavenumber"]).any():
+        raise ValueError(f"Duplicate spectral bins in {source_dir}; use the by-time CSV")
+    return spectra, metric, source_dir, f"{metric_name.upper()} improvement ({improvement_unit})"
 
 # ============================================================================
 # Characteristic spatial scale
@@ -246,11 +240,11 @@ def summarize_characteristic_wavenumbers(
             errors="coerce",
         ).to_numpy(dtype=float)
 
-        valid = np.isfinite(k) & np.isfinite(power)
+        valid = np.isfinite(k) & np.isfinite(power) & (power >= 0)
         k = k[valid]
         power = power[valid]
 
-        if k.size == 0:
+        if k.size == 0 or np.sum(power) <= 0:
             rows.append({
                 "time": pd.Timestamp(time),
                 "peak_wavenumber": np.nan,
@@ -291,13 +285,11 @@ def merge_metric_and_spectral_scale(
 
     metric = (
         metric[["time", "metric_improvement"]]
-        .drop_duplicates(subset="time")
         .sort_values("time")
     )
 
     characteristic = (
         characteristic
-        .drop_duplicates(subset="time")
         .sort_values("time")
     )
 
@@ -354,10 +346,11 @@ def color_normalization(
 def plot_metric_improvement_by_scale(
     df: pd.DataFrame,
     *,
-    s,
+    s: Settings,
     leadtime: int,
     scale_metric: ScaleMetrics,
     output_path: Path,
+    performance_label: str,
 ) -> None:
     """
     Plot metric improvement with the area to zero colored by spectral scale.
@@ -389,110 +382,114 @@ def plot_metric_improvement_by_scale(
 
     fig, ax = plt.subplots(figsize=PLOT_FIGSIZE)
 
-    # Fill one trapezoid per neighboring pair. Using the mean endpoint
-    # wavenumber gives each interval one representative spectral-scale color.
-    for index in range(len(plot_df) - 1):
-        x = times.iloc[index:index + 2]
-        y = improvement[index:index + 2]
+    try:
 
-        interval_k = float(
-            np.nanmean(characteristic_k[index:index + 2])
-        )
+        # Fill one trapezoid per neighboring pair. Using the mean endpoint
+        # wavenumber gives each interval one representative spectral-scale color.
+        for index in range(len(plot_df) - 1):
+            x = times.iloc[index:index + 2]
+            y = improvement[index:index + 2]
 
-        ax.fill_between(
-            x,
-            0.0,
-            y,
-            color=cmap(norm(interval_k)),
-            linewidth=0,
-            alpha=0.95,
-            zorder=1,
-        )
+            interval_k = float(
+                np.nanmean(characteristic_k[index:index + 2])
+            )
 
-    # Metric-improvement envelope.
-    ax.plot(
-        times,
-        improvement,
-        color="black",
-        linewidth=1.1,
-        zorder=3,
-    )
+            ax.fill_between(
+                x,
+                0.0,
+                y,
+                color=cmap(norm(interval_k)),
+                linewidth=0,
+                alpha=0.95,
+                zorder=1,
+            )
 
-    if PLOT_COLORED_POINTS:
-        ax.scatter(
+        # Metric-improvement envelope.
+        ax.plot(
             times,
             improvement,
-            c=characteristic_k,
-            cmap=cmap,
-            norm=norm,
-            s=POINT_SIZE,
-            edgecolors="black",
-            linewidths=0.25,
-            zorder=4,
+            color="black",
+            linewidth=1.1,
+            zorder=3,
         )
 
-    ax.axhline(
-        0.0,
-        color="black",
-        linewidth=0.8,
-        alpha=0.8,
-        zorder=2,
-    )
+        if PLOT_COLORED_POINTS:
+            ax.scatter(
+                times,
+                improvement,
+                c=characteristic_k,
+                cmap=cmap,
+                norm=norm,
+                s=POINT_SIZE,
+                edgecolors="black",
+                linewidths=0.25,
+                zorder=4,
+            )
 
-    lead_unit = getattr(
-        s.leadtime_unit,
-        "value",
-        s.leadtime_unit,
-    )
+        ax.axhline(
+            0.0,
+            color="black",
+            linewidth=0.8,
+            alpha=0.8,
+            zorder=2,
+        )
 
-    field_label = SPECTRAL_FIELD_LABELS.get(
-        SPECTRAL_FIELD,
-        SPECTRAL_FIELD,
-    )
+        lead_unit = getattr(
+            s.leadtime_unit,
+            "value",
+            s.leadtime_unit,
+        )
 
-    ax.set_xlabel("Initialization time")
-    ax.set_ylabel("Metric improvement")
-    ax.set_title(
-        f"Metric improvement colored by spectral scale of {field_label}"
-        f" · channel {CHANNEL} · lead {leadtime} {lead_unit}"
-    )
+        field_label = SPECTRAL_FIELD_LABELS.get(
+            SPECTRAL_FIELD,
+            SPECTRAL_FIELD,
+        )
 
-    sm = ScalarMappable(
-        norm=norm,
-        cmap=cmap,
-    )
-    sm.set_array([])
+        ax.set_xlabel("Initialization time")
+        ax.set_ylabel(performance_label)
+        ax.set_title(
+            f"Metric improvement colored by spectral scale of {field_label}"
+            f" · channel {CHANNEL} · lead {leadtime} {lead_unit}"
+        )
 
-    cbar = fig.colorbar(
-        sm,
-        ax=ax,
-        pad=0.015,
-    )
-    cbar.set_label(SCALE_METRIC_LABELS[scale_metric])
+        sm = ScalarMappable(
+            norm=norm,
+            cmap=cmap,
+        )
+        sm.set_array([])
 
-    fig.autofmt_xdate()
-    fig.tight_layout()
+        cbar = fig.colorbar(
+            sm,
+            ax=ax,
+            pad=0.015,
+        )
+        cbar.set_label(SCALE_METRIC_LABELS[scale_metric])
 
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+        fig.autofmt_xdate()
+        fig.tight_layout()
 
-    fig.savefig(
-        output_path,
-        dpi=DPI,
-        bbox_inches="tight",
-    )
-    plt.close(fig)
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        fig.savefig(
+            output_path,
+            dpi=DPI,
+            bbox_inches="tight",
+        )
+    finally:
+        plt.close(fig)
 
 
 def plot_metric_improvement_vs_spectral_scale(
     df: pd.DataFrame,
     *,
-    s,
+    s: Settings,
     leadtime: int,
     scale_metric: ScaleMetrics,
     output_path: Path,
+    performance_label: str,
 ) -> None:
     """
     Scatter metric improvement against characteristic spectral scale.
@@ -547,92 +544,95 @@ def plot_metric_improvement_vs_spectral_scale(
 
     fig, ax = plt.subplots(figsize=PLOT_FIGSIZE)
 
-    ax.scatter(
-        x,
-        y,
-        s=POINT_SIZE,
-        edgecolors="black",
-        linewidths=0.25,
-        alpha=0.8,
-        zorder=3,
-    )
+    try:
 
-    ax.axhline(
-        0.0,
-        color="black",
-        linewidth=0.8,
-        alpha=0.8,
-        zorder=1,
-    )
-
-    # Linear least-squares trend.
-    if np.unique(x).size >= 2:
-        slope, intercept = np.polyfit(x, y, deg=1)
-
-        x_line = np.linspace(
-            np.min(x),
-            np.max(x),
-            200,
+        ax.scatter(
+            x,
+            y,
+            s=POINT_SIZE,
+            edgecolors="black",
+            linewidths=0.25,
+            alpha=0.8,
+            zorder=3,
         )
 
-        ax.plot(
-            x_line,
-            slope * x_line + intercept,
+        ax.axhline(
+            0.0,
             color="black",
-            linewidth=1.2,
-            linestyle="--",
-            zorder=2,
+            linewidth=0.8,
+            alpha=0.8,
+            zorder=1,
         )
 
-    # ----------------------------------------------------------
-    # Labels
-    # ----------------------------------------------------------
+        # Linear least-squares trend.
+        if np.unique(x).size >= 2:
+            slope, intercept = np.polyfit(x, y, deg=1)
 
-    lead_unit = getattr(
-        s.leadtime_unit,
-        "value",
-        s.leadtime_unit,
-    )
+            x_line = np.linspace(
+                np.min(x),
+                np.max(x),
+                200,
+            )
 
-    field_label = SPECTRAL_FIELD_LABELS.get(
-        SPECTRAL_FIELD,
-        SPECTRAL_FIELD,
-    )
+            ax.plot(
+                x_line,
+                slope * x_line + intercept,
+                color="black",
+                linewidth=1.2,
+                linestyle="--",
+                zorder=2,
+            )
 
-    ax.set_xlabel(
-        SCALE_METRIC_LABELS[scale_metric]
-    )
-    ax.set_ylabel("Metric improvement")
+        # ----------------------------------------------------------
+        # Labels
+        # ----------------------------------------------------------
 
-    ax.set_title(
-        f"Metric improvement vs spectral scale of {field_label}"
-        f" · channel {CHANNEL}"
-        f" · lead {leadtime} {lead_unit}\n"
-        f"Pearson r = {pearson_r:.3f}"
-        f" · Spearman ρ = {spearman_r:.3f}"
-    )
+        lead_unit = getattr(
+            s.leadtime_unit,
+            "value",
+            s.leadtime_unit,
+        )
 
-    fig.tight_layout()
+        field_label = SPECTRAL_FIELD_LABELS.get(
+            SPECTRAL_FIELD,
+            SPECTRAL_FIELD,
+        )
 
-    output_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+        ax.set_xlabel(
+            SCALE_METRIC_LABELS[scale_metric]
+        )
+        ax.set_ylabel(performance_label)
 
-    fig.savefig(
-        output_path,
-        dpi=DPI,
-        bbox_inches="tight",
-    )
+        ax.set_title(
+            f"Metric improvement vs spectral scale of {field_label}"
+            f" · channel {CHANNEL}"
+            f" · lead {leadtime} {lead_unit}\n"
+            f"Pearson r = {pearson_r:.3f}"
+            f" · Spearman ρ = {spearman_r:.3f}"
+        )
 
-    plt.close(fig)
+        fig.tight_layout()
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        fig.savefig(
+            output_path,
+            dpi=DPI,
+            bbox_inches="tight",
+        )
+
+    finally:
+        plt.close(fig)
 
 # ============================================================================
 # One experiment / leadtime
 # ============================================================================
 
 def process_leadtime(
-    s,
+    s: Settings,
     leadtime: int,
 ) -> None:
     print("=" * 80)
@@ -641,7 +641,7 @@ def process_leadtime(
         f"{getattr(s.leadtime_unit, 'value', s.leadtime_unit)}"
     )
 
-    spectra, metric, source_dir = load_spectral_and_metric_data(
+    spectra, metric, source_dir, performance_label = load_spectral_and_metric_data(
         s,
         leadtime,
     )
@@ -696,6 +696,7 @@ def process_leadtime(
                 leadtime=leadtime,
                 scale_metric=scale_metric,
                 output_path=output_path,
+                performance_label=performance_label,
             )
 
         # ------------------------------------------------------
@@ -718,6 +719,7 @@ def process_leadtime(
                 leadtime=leadtime,
                 scale_metric=scale_metric,
                 output_path=scatter_path,
+                performance_label=performance_label,
             )
 
 # ============================================================================
@@ -725,39 +727,18 @@ def process_leadtime(
 # ============================================================================
 
 def main() -> None:
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        **FILTERS,
-    )
-
-    if not settings:
-        raise RuntimeError("No matching experiments found.")
-
-    print(f"Found {len(settings)} matching experiment(s).")
-
+    if SPECTRAL_FIELD not in SPECTRAL_FIELD_LABELS:
+        raise ValueError(f"Unsupported spectral field: {SPECTRAL_FIELD!r}")
+    if not SCALE_METRICS or set(SCALE_METRICS) - SCALE_METRIC_LABELS.keys():
+        raise ValueError("Select valid SCALE_METRICS.")
+    if WAVENUMBER_COLOR_RANGE is not None:
+        low, high = WAVENUMBER_COLOR_RANGE
+        if not (0 <= low < high <= 1):
+            raise ValueError("WAVENUMBER_COLOR_RANGE must be increasing within [0, 1].")
+    _, settings = get_selection()
     for s in settings:
-        leadtimes = (
-            [int(x) for x in s.leadtimes]
-            if LEADTIMES is None
-            else LEADTIMES
-        )
-
-        missing_leadtimes = (
-            set(leadtimes)
-            - set(int(x) for x in s.leadtimes)
-        )
-
-        if missing_leadtimes:
-            raise ValueError(
-                f"Requested leadtimes {sorted(missing_leadtimes)} are not "
-                f"available for {s.output_name}."
-            )
-
-        for leadtime in leadtimes:
-            process_leadtime(
-                s,
-                int(leadtime),
-            )
+        for leadtime in select_leadtimes(s, wanted_leadtimes=LEADTIMES):
+            process_leadtime(s, leadtime)
 
 
 if __name__ == "__main__":

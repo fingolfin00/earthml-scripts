@@ -1,98 +1,60 @@
-from typing import Literal
+import json
+from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
+from selection import (
+    COMMON_PLOT_DIR,
+    IMPROVEMENT_PLOT_CONFIG,
+    OROGRAPHY_PATH,
+    VARIABLE_PLOT_CONFIG,
+    configure_matplotlib,
+    get_selection,
+)
+
+configure_matplotlib()
+
+import numpy as np
 import xarray as xr
-
-import warnings
-from dask.array import PerformanceWarning
-warnings.simplefilter("ignore", FutureWarning)
-warnings.filterwarnings(
-    "ignore",
-    category=PerformanceWarning,
-)
-
-import earthml
-from earthml import (
-    LeadtimeUnit,
-    ClimPeriod,
-    get_experiment_configs,
-    get_and_subset_datasets,
-)
+from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS
+from earthml import ClimPeriod, Settings
 from earthml.metrics import (
+    ImprovementUnit,
     LeadtimeAgg,
-    MetricKind,
-    is_deterministic,
-    is_probabilistic,
-    get_metrics,
-    calculate_save_and_subset_climatologies,
-    stack_hour_clim,
-    groupby_period,
-    build_metric_improvements,
-    get_required_improvement_metrics,
     get_metric_improvement_significance,
+    is_deterministic,
 )
-from earthml.plots import (
-    safe_label,
-    lead_label,
-    plot_map,
-)
-
-# from settings_plot_seasonal import VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG
-from settings_plot_weather_atmo import VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG
-
-from locations import CITY_LOCATIONS, SEA_LOCATIONS
-
-
-# ==========================================================
-# Paths
-# ==========================================================
-
-# Seasonal
-EXP_NAME = "experiments"
-
-# Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_target"
-# EXP_NAME = "weather_atmo_architecture"
-
-EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
-)
-
-OUTPUT_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
-)
-
-# Shared FC and clim-FC maps
-COMMON_PLOT_DIR = OUTPUT_ROOT / "plots" / "common"
-
-OROGRAPHY_PATH = Path(
-    "/Users/jacopodallaglio/ML/training/seasonal/data/input/era5_orography.zarr"
-    # "/work/cmcc/jd19424/ML/MLBC/data/orography/era5_orography.zarr"
+from earthml.plots import lead_label, plot_metric_map, safe_label
+from matplotlib.colors import Colormap
+from metrics import (
+    MetricDatasets,
+    ModelComparison,
+    ModelName,
+    TimeRange,
+    calculate_metric_comparisons,
+    calculate_model_metrics,
+    get_required_models,
+    prepare_metric_datasets,
 )
 
 # ==========================================================
 # Plot settings
 # ==========================================================
 
-METRIC_KIND: MetricKind = "maps"
-
+METRIC_KIND: Literal["maps", "time_lon", "time_lat"] = "maps"
 PLOT_TYPE: Literal["pcolormesh", "contourf"] = "contourf"
 
 PLOT_TITLE = True
 PLOT_LABELS = True
-
 TITLE_SIZE = None
 LABEL_SIZE = None
 TICK_SIZE = None
 DPI = 300
 
-TITLE_STRFTIME = "%Y" # seasonal
-# TITLE_STRFTIME = "%m.%Y" # weather
+TITLE_STRFTIME = "%Y"
+# TITLE_STRFTIME = "%m.%Y"
 
-PLOT_MODELS = (
+PLOT_MODELS: tuple[ModelName, ...] = (
     "fc",
     # "clim-fc",
     "mlfc",
@@ -109,23 +71,28 @@ REGENERATE_PLOTS = (
 # Model comparisons
 # ==========================================================
 
-MODEL_COMPARISONS = (
+MODEL_COMPARISONS: tuple[ModelComparison, ...] = (
     ("fc", "mlfc"),
     # ("mlfc", "clim-fc"),
     # ("fc", "clim-fc"),
 )
+
+IMPROVEMENT_UNITS: tuple[ImprovementUnit, ...] | None = None
+# IMPROVEMENT_UNITS = ("%", "Δ", "normalized")
+
+# None -> average metric maps across neural members after calculation.
+# Set an explicit coordinate to plot a single neural member instead.
+NEURAL_MEMBER: int | None = None
 
 # ==========================================================
 # Statistical significance
 # ==========================================================
 
 PLOT_SIGNIFICANCE = False
-
 SIGNIFICANCE_N_BOOTSTRAP = 200
 SIGNIFICANCE_BLOCK_SIZE = 1
 SIGNIFICANCE_CONFIDENCE_LEVEL = 0.95
 SIGNIFICANCE_SEED = 42
-
 SIGNIFICANCE_STRIDE = 3
 SIGNIFICANCE_SIZE = 2.0
 SIGNIFICANCE_ALPHA = 0.6
@@ -134,25 +101,18 @@ SIGNIFICANCE_ALPHA = 0.6
 # Data processing
 # ==========================================================
 
-INTERPOLATE = True # seasonal
-# INTERPOLATE = False # weather
+INTERPOLATE: bool | None = None
 BUILD_ANALYSIS = True
-
 RECALCULATE_CLIMATOLOGY = False
 
 # ==========================================================
 # Climatology
 # ==========================================================
 
-CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
-CLIM_ROLLING_WINDOW = None
-
-# clim_period: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
-# clim_rolling_window = 31
-
-# Period grouping reference:
-#   "init"  -> group by forecast initialization time
-#   "valid" -> group by forecast valid time (init + lead time)
+CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
+# CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
+CLIM_ROLLING_WINDOW: int | None = None
+# CLIM_ROLLING_WINDOW = 31
 PERIOD_REFERENCE: Literal["init", "valid"] = "init"
 
 # ==========================================================
@@ -160,9 +120,7 @@ PERIOD_REFERENCE: Literal["init", "valid"] = "init"
 # ==========================================================
 
 LOCATIONS = SEA_LOCATIONS | CITY_LOCATIONS
-
-PLOT_LOCATIONS = [
-    # Cities
+PLOT_LOCATIONS: list[str] = [
     # "newyork",
     # "miami",
     # "chicago",
@@ -170,8 +128,6 @@ PLOT_LOCATIONS = [
     # "losangeles",
     # "seattle",
     # "houston",
-
-    # Ocean
     # "gulfstream",
     # "kuroshio",
     # "north_atlantic",
@@ -179,48 +135,20 @@ PLOT_LOCATIONS = [
     # "nino34",
 ]
 
-# None / [] -> no boxes
-HIGHLIGHTED_REGIONS = [
-    {
-        **LOCATIONS[name],
-        "name": name.replace("_", " ").title(),
-        "edgecolor": "black",
-        "facecolor": "none",
-        "linewidth": 3,
-        "linestyle": "-",
-    }
-    for name in PLOT_LOCATIONS
-]
-
 # ==========================================================
 # Time selection
 # ==========================================================
 
-TIME_RANGE: tuple[str, str] | Literal["train", "val", "test", "train_val", "full"] = "test"
+TIME_RANGE: TimeRange = "test"
 # TIME_RANGE = ("2018-01-01", "2022-12-31")
-
-CLIM_TIME_RANGE: tuple[str, str] | Literal["train", "val", "test", "train_val", "full"] = (
-    # "train" # seasonal
-    "train_val" # weather
-)
-
-INFERENCE_PERIOD = None
+CLIM_TIME_RANGE: TimeRange = "train_val"
+# CLIM_TIME_RANGE = "train"
+INFERENCE_PERIOD: TimeRange | None = None
 # INFERENCE_PERIOD = ("2025-01-01", "2025-10-10")
-# INFERENCE_PERIOD = ("2025-01-01", "2025-05-12")
 
 PERIODS_REQUESTED = [
-    # "01",
-    # "02",
-    # "03",
-    # "04",
-    # "05",
-    # "06",
-    # "07",
-    # "08",
-    # "09",
-    # "10",
-    # "11",
-    # "12",
+    # "01", "02", "03", "04", "05", "06",
+    # "07", "08", "09", "10", "11", "12",
     "all",
 ]
 
@@ -228,16 +156,12 @@ PERIODS_REQUESTED = [
 # Leadtime
 # ==========================================================
 
-# LEADTIMES = None  # All experiment lead times
-LEADTIMES = [36]
+LEADTIMES = None
+# LEADTIMES: list[int] | None = [6]
 
-# LEADTIME_UNITS = LeadtimeUnit.MONTHS # seasonal
-LEADTIME_UNITS = LeadtimeUnit.HOURS # weather
-
-LEADTIME_AGG_MODE: LeadtimeAgg = "single"
-# "single" for weather
-# "aggregated". for seasonal
-# "seasonal_window"
+# LEADTIME_AGG_MODE: LeadtimeAgg = "single"
+LEADTIME_AGG_MODE: LeadtimeAgg = "aggregated"
+# LEADTIME_AGG_MODE: LeadtimeAgg = "seasonal_window"
 
 HOVMOLLER_TIME_AGG: ClimPeriod | None = ClimPeriod.MONTH
 
@@ -262,13 +186,9 @@ METRICS = [
     # "fc_std",
     # "an_std",
     "std_ratio",
-
-    # Gradient metrics
     # "fc_grad_mag",
     # "an_grad_mag",
     # "grad_rmse",
-
-    # MSE decomposition / calibration diagnostics
     # "mse_bias_component",
     # "mse_std_component",
     # "mse_corr_component",
@@ -287,13 +207,9 @@ METRICS = [
     # "fc_anom_std",
     # "an_anom_std",
     # "std_ratio_anom",
-
-    # Gradient metrics
     # "fc_anom_grad_mag",
     # "an_anom_grad_mag",
     # "grad_rmse_anom",
-
-    # Anomaly MSE decomposition / calibration diagnostics
     # "mse_bias_component_anom",
     # "mse_std_component_anom",
     # "mse_corr_component_anom",
@@ -329,8 +245,6 @@ METRICS = [
     # "spread_anom",
     # "spread_anom_skill_ratio",
     # "crps_anom",
-
-    # Event-based probabilistic metrics - anomaly terciles
     # "brier_anom_lower",
     # "brier_anom_middle",
     # "brier_anom_upper",
@@ -340,703 +254,520 @@ METRICS = [
 ]
 
 # ==========================================================
-# Variables and regions
-# ==========================================================
-
-VARIABLES = [
-    # Atmosphere
-    # "mslp",
-    "t2m",
-    # "d2m",
-    # "u10",
-    # "v10",
-    # "sst",
-    # "tprate",
-    # "tcc",
-
-    # Ocean
-    # "mlotst",
-    # "ssh",
-    # "sss",
-    # "t20d",
-]
-
-REGIONS = [
-    "ConUS",
-    # "Europe",
-    # "Pacific",
-    # "World",
-    # None,
-]
-
-# ==========================================================
 # Spatial subset
 # ==========================================================
 
-# ConUS
+LAT_RANGE: tuple[float, float] | None = None
+LON_RANGE: tuple[float, float] | None = None
 # LAT_RANGE = (50, 25)
 # LON_RANGE = (-130, -60)
 
-# Europe
-# LAT_RANGE = (80, 30)
-# LON_RANGE = (-30, 60)
-
-# Pacific
-# LAT_RANGE = (20, -20)
-# LON_RANGE = (-195, -135)
-
-# Whole configured region
-LAT_RANGE = None
-LON_RANGE = None
-
-
 # ==========================================================
-# Experiment selection
+# Configuration helpers
 # ==========================================================
 
-FILTERS = dict(
-    net_name="SmaAt_UNet",
-    target_mode="residual",
-    loss_name="GeoMaskedMSELoss",
-    # train_start="2019-10-14",
-    # train_subsamples=1000,
-    # train_subsamples=None,
-    # normalization_input_mean="sample",
-    # normalization_input_std="sample",
-    normalization_input_mean="channel",
-    normalization_input_std="channel",
-    # normalization_target_mean="sample",
-    normalization_target_std="channel",
-    # extra_input_variables=(),
-    # sample_target_mean="input",
-    # sample_target_std="input",
-    # extra_suffix_folder="",
-    # extra_suffix_folder="baseC64RR8_smaaunet",
-)
+def validate_plot_configuration() -> None:
+    if PERIOD_REFERENCE == "valid" and LEADTIME_AGG_MODE == "aggregated":
+        raise ValueError("Valid-time grouping requires single or seasonal_window leadtimes.")
 
-def resolve_time_range(s, value: tuple[str, str] | str) -> tuple[str, str]:
-    if isinstance(value, tuple):
-        return value
-    ranges = {
-        "train": (s.train_start, s.train_end),
-        "val": (s.val_start, s.val_end),
-        "test": (s.test_start, s.test_end),
-        "train_val": (s.train_start, s.val_end),
-        "full": (s.train_start, s.test_end),
-    }
-    if value not in ranges:
-        raise ValueError(f"Invalid time range: {value!r}")
-    return ranges[value]
+    if PLOT_SIGNIFICANCE and (METRIC_KIND != "maps" or PERIOD_REFERENCE != "init"):
+        raise ValueError("Significance currently requires spatial maps grouped by initialization time.")
+
+    if METRIC_KIND != "maps" and HOVMOLLER_TIME_AGG in {
+        ClimPeriod.DAYOFYEAR_HOUR, ClimPeriod.DAY_HOUR, ClimPeriod.MONTH_HOUR,
+    }:
+        raise ValueError("Combined hour-period Hovmoller grouping is not supported.")
+
+    if not METRICS:
+        raise ValueError("No metrics selected.")
 
 
-def main() -> None:
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        var_fc=set(VARIABLES),
-        region_name=set(REGIONS),
-        **FILTERS,
+def get_highlighted_regions() -> list[dict]:
+    return [
+        {
+            **LOCATIONS[name],
+            "name": name.replace("_", " ").title(),
+            "edgecolor": "black",
+            "facecolor": "none",
+            "linewidth": 3,
+            "linestyle": "-",
+        }
+        for name in PLOT_LOCATIONS
+    ]
+
+# ==========================================================
+# Metric representation
+# ==========================================================
+
+def prepare_plot_metrics(ds: xr.Dataset) -> xr.Dataset:
+    """Apply representation-specific processing, not metric calculation."""
+
+    if METRIC_KIND != "maps" and HOVMOLLER_TIME_AGG is not None:
+        time_dim = ds.earthml.guessed_dims.time
+
+        if time_dim is None or time_dim not in ds.dims:
+            raise ValueError(f"Hovmoller metrics have no time dimension: {dict(ds.sizes)}")
+
+        ds = ds.groupby(f"{time_dim}.{HOVMOLLER_TIME_AGG.value}").mean(
+            time_dim,
+            skipna=True,
+            keep_attrs=True,
+        )
+
+    return ds
+
+
+def select_neural_metric(da: xr.DataArray) -> xr.DataArray:
+    if "neural_member" not in da.dims:
+        return da
+
+    if NEURAL_MEMBER is not None:
+        return da.sel(neural_member=NEURAL_MEMBER, drop=True)
+
+    return da.mean("neural_member", skipna=True, keep_attrs=True)
+
+# ==========================================================
+# Statistical significance
+# ==========================================================
+
+def calculate_significance(
+    s: Settings,
+    datasets: MetricDatasets,
+    *,
+    comparisons: dict[ModelComparison, dict[str, dict[str, xr.DataArray]]],
+    leadtime_agg_coord: str,
+    period_dim: str,
+) -> dict[tuple[ModelName, ModelName, str], xr.DataArray]:
+    if not PLOT_SIGNIFICANCE:
+        return {}
+
+    results: dict[tuple[ModelName, ModelName, str], xr.DataArray] = {}
+
+    for (baseline, target), metrics in comparisons.items():
+        fc = datasets.models[baseline]
+        mlfc = datasets.models[target]
+        fc_clim = datasets.climatologies[baseline]
+        mlfc_clim = datasets.climatologies[target]
+
+        # A bootstrap significance mask for a single forecast must not be
+        # presented as significance of an average of neural-member metrics.
+        if any("neural_member" in ds.dims for ds in (fc, mlfc, fc_clim, mlfc_clim)):
+            if NEURAL_MEMBER is None:
+                raise ValueError("Select NEURAL_MEMBER explicitly for ensemble significance maps.")
+
+            fc, mlfc, fc_clim, mlfc_clim = (
+                ds.sel(neural_member=NEURAL_MEMBER, drop=True)
+                if "neural_member" in ds.dims else ds
+                for ds in (fc, mlfc, fc_clim, mlfc_clim)
+            )
+
+        for metric in metrics:
+            print(f"Get significance for {metric} ({baseline} -> {target})")
+
+            result = get_metric_improvement_significance(
+                an=datasets.an,
+                fc=fc,
+                mlfc=mlfc,
+                var_fc=s.var_fc,
+                var_an=s.var_fc,
+                metric=metric,
+                metric_kind="maps",
+                leadtime_agg=LEADTIME_AGG_MODE,
+                realization_agg=is_deterministic(metric),
+                fc_clim=fc_clim,
+                mlfc_clim=mlfc_clim,
+                an_clim=datasets.an_clim,
+                leadtime_windows=s.seasonal_leadtime_windows,
+                leadtime_agg_coord=leadtime_agg_coord,
+                clim_period=datasets.clim_period,
+                period_dim=period_dim,
+                periods_requested=PERIODS_REQUESTED,
+                n_bootstrap=SIGNIFICANCE_N_BOOTSTRAP,
+                block_size=SIGNIFICANCE_BLOCK_SIZE,
+                confidence_level=SIGNIFICANCE_CONFIDENCE_LEVEL,
+                seed=SIGNIFICANCE_SEED,
+                align=False,
+                fair_correction=False,
+            )
+
+            results[baseline, target, metric] = result["significant"]
+
+    return results
+
+# ==========================================================
+# Output paths
+# ==========================================================
+
+def _cache_metadata_value(value: object) -> object:
+    """Serialize plotting metadata without process-specific object addresses."""
+
+    if isinstance(value, Colormap):
+        return {
+            "name": value.name,
+            "colors": value(np.linspace(0.0, 1.0, value.N)).tolist(),
+            "bad": value.get_bad().tolist(),
+            "under": value.get_under().tolist(),
+            "over": value.get_over().tolist(),
+        }
+
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+
+    if isinstance(value, np.generic):
+        return value.item()
+
+    if isinstance(value, Path):
+        return str(value)
+
+    raise TypeError(f"Unsupported cache metadata value: {type(value).__name__}")
+
+
+def reference_plot_key(s: Settings, datasets: MetricDatasets) -> str:
+    """Separate shared reference plots with different evaluation support."""
+
+    digest = sha256()
+    metadata = (
+        s.model_fc, s.model_an, s.var_fc, s.var_an,
+        str(s.input_fc), str(s.input_an), str(OROGRAPHY_PATH),
+        s.region_name, datasets.lat_range, datasets.lon_range,
+        datasets.time_range, datasets.clim_time_range,
+        datasets.clim_period, CLIM_ROLLING_WINDOW,
+        datasets.leadtime_unit, datasets.leadtimes,
+        s.seasonal_leadtime_windows, s.lead_period_offset,
+        s.interpolate_analysis if INTERPOLATE is None else INTERPOLATE,
+        BUILD_ANALYSIS, PERIOD_REFERENCE, HOVMOLLER_TIME_AGG,
+        PLOT_TYPE, PLOT_TITLE, PLOT_LABELS, TITLE_STRFTIME,
+        TITLE_SIZE, LABEL_SIZE, TICK_SIZE, DPI, get_highlighted_regions(),
+        VARIABLE_PLOT_CONFIG, IMPROVEMENT_PLOT_CONFIG,
+    )
+    digest.update(json.dumps(
+        metadata,
+        sort_keys=True,
+        default=_cache_metadata_value,
+    ).encode())
+
+    # Hash actual coordinate values rather than just the requested time range.
+    reference_datasets = [datasets.an, datasets.an_clim]
+
+    for model in ("fc", "clim-fc"):
+        if model in datasets.models:
+            reference_datasets.extend([
+                datasets.models[model],
+                datasets.climatologies[model],
+            ])
+
+    for ds in reference_datasets:
+        for name in sorted(ds.coords, key=str):
+            coord = ds[name]
+            values = np.asarray(coord.values)
+            digest.update(repr((name, coord.dims, values.shape, str(values.dtype))).encode())
+            digest.update(
+                repr(values.tolist()).encode()
+                if values.dtype.kind == "O"
+                else values.tobytes()
+            )
+
+    return digest.hexdigest()[:20]
+
+
+def link_reference_plot(source: Path, destination: Path) -> None:
+    if source.resolve() == destination.resolve():
+        return
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    if destination.is_symlink():
+        destination.unlink()
+    elif destination.exists():
+        # Do not destroy existing non-symlink plots from previous runs.
+        print(f"WARNING: Keeping existing non-symlink plot: {destination}")
+        return
+
+    destination.symlink_to(source.resolve())
+
+# ==========================================================
+# Rendering
+# ==========================================================
+
+def render_metric_map(
+    s: Settings,
+    datasets: MetricDatasets,
+    da: xr.DataArray,
+    *,
+    metric: str,
+    plot_model: str,
+    period_value: str | int,
+    lead_value: object,
+    leadtime_agg_coord: str,
+    period_dim: str,
+    out_file: Path,
+    significance: xr.DataArray | None = None,
+) -> None:
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+
+    plot_metric_map(
+        da,
+        var=s.var_fc,
+        metric=metric,
+        model=plot_model,
+        start_period=period_value,
+        lead_value=lead_value,
+        out_file=out_file,
+        time_range=datasets.time_range,
+        leadtime_dim=leadtime_agg_coord,
+        leadtime_units=datasets.leadtime_unit.value,
+        period_dim=period_dim,
+        clim_period=None if METRIC_KIND == "maps" else HOVMOLLER_TIME_AGG,
+        var_plot_config=VARIABLE_PLOT_CONFIG,
+        impro_plot_config=IMPROVEMENT_PLOT_CONFIG,
+        plot_kind=METRIC_KIND,
+        plot_type=PLOT_TYPE,
+        plot_title=PLOT_TITLE,
+        plot_labels=PLOT_LABELS,
+        title_size=TITLE_SIZE,
+        label_size=LABEL_SIZE,
+        tick_size=TICK_SIZE,
+        dpi=DPI,
+        title_strftime=TITLE_STRFTIME,
+        significance=significance,
+        significance_stride=SIGNIFICANCE_STRIDE,
+        significance_size=SIGNIFICANCE_SIZE,
+        significance_alpha=SIGNIFICANCE_ALPHA,
+        regions=get_highlighted_regions() if METRIC_KIND == "maps" else None,
     )
 
-    print(f"Found {len(settings)} matching experiment(s).")
 
-    # Add std to compute normalized diff metrics
-    metrics_to_compute = get_required_improvement_metrics(list(METRICS))
+def plot_metric_fields(
+    s: Settings,
+    datasets: MetricDatasets,
+    da: xr.DataArray,
+    *,
+    metric: str,
+    plot_model: str,
+    leadtime_agg_coord: str,
+    period_dim: str,
+    reference_key: str,
+    comparison: ModelComparison | None = None,
+    significance: xr.DataArray | None = None,
+) -> int:
+    is_improvement = comparison is not None
+    shared = not is_improvement and plot_model in {"fc", "clim-fc"}
+    regenerate = ("improvement" if is_improvement else plot_model) in REGENERATE_PLOTS
+    has_neural_members = "neural_member" in da.dims
+    da = select_neural_metric(da)
 
-    n = 0
-    for s in settings:
-        valid_time_range = resolve_time_range(s, TIME_RANGE)
-        clim_time_range = resolve_time_range(s, CLIM_TIME_RANGE)
-        mlfc_path = None
-        if INFERENCE_PERIOD is not None:
-            inference_start, inference_end = INFERENCE_PERIOD
-            mlfc_path = (
-                s.exp_dir / "inference"
-                / f"{inference_start}_{inference_end}"
-                / "test_corrected.zarr"
-            )
-            if TIME_RANGE == "test":
-                valid_time_range = INFERENCE_PERIOD
+    for dim in (period_dim, leadtime_agg_coord):
+        if dim not in da.dims:
+            raise ValueError(f"Metric {metric!r} has no dimension {dim!r}: {da.dims}")
 
-        lat_lon = list(s.region.values()) if s.region is not None else [None, None]
-        valid_lat_range = lat_lon[0] if LAT_RANGE is None else LAT_RANGE
-        valid_lon_range = lat_lon[1] if LON_RANGE is None else LON_RANGE
+    saved = 0
 
-        leadtime_agg_coord = "leadtime" if LEADTIME_AGG_MODE=="single" else "leadtime_seasonal"
-        period_dim = f"{PERIOD_REFERENCE}_{CLIM_PERIOD.value}"
+    for period_value in da[period_dim].values:
+        if str(period_value) not in PERIODS_REQUESTED:
+            continue
 
-        if PERIOD_REFERENCE == "valid" and LEADTIME_AGG_MODE == "aggregated":
-            raise ValueError(
-                "period_reference='valid' is not supported with "
-                "leadtime_agg_mode='aggregated' because an aggregated "
-                "forecast has no unique valid time. Use 'single' or "
-                "'seasonal_window'."
-            )
+        for lead_value in da[leadtime_agg_coord].values:
+            label = safe_label(lead_label(da, lead_value, leadtime_agg_coord))
 
-        if PERIOD_REFERENCE == "valid" and PLOT_SIGNIFICANCE:
-            raise ValueError(
-                "Valid-time grouping is not yet supported by "
-                "get_metric_improvement_significance(). Disable "
-                "plot_significance or extend the significance helper with "
-                "period_reference and leadtime_unit support first."
-            )
-
-        print(
-            f"Generate {LEADTIME_AGG_MODE} metric maps "
-            f"grouped by {period_dim} for {s.var_an, s.var_fc} "
-            f"in {s.region_name} (lon={valid_lon_range}, lat={valid_lat_range})"
-        )
-
-        fc, an, mlfc = get_and_subset_datasets(
-            s,
-            leadtime_units=LEADTIME_UNITS,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_time_range,
-            interpolate=INTERPOLATE,
-            mlfc_path=mlfc_path,
-        )
-        mlfc = mlfc.assign_coords(leadtime=s.leadtimes) if mlfc is not None else None
-
-        # ======================================================
-        # Align evaluation timestamps
-        # ======================================================
-
-        if mlfc is not None:
-            time_dim = fc.earthml.guessed_dims.time
-
-            evaluation_times = mlfc.indexes[time_dim]
-
-            for name, ds in (("fc", fc), ("an", an)):
-                missing_times = evaluation_times.difference(
-                    ds.indexes[time_dim]
+            common_path = (
+                Path(METRIC_KIND)
+                / "metrics"
+                / safe_label(period_dim)
+                / safe_label(period_value)
+                / (
+                    f"time_{safe_label(datasets.time_range)}"
+                    f"_lat_{safe_label(LAT_RANGE)}"
+                    f"_lon_{safe_label(LON_RANGE)}"
                 )
+                / metric
+                / LEADTIME_AGG_MODE
+            )
 
-                if len(missing_times):
-                    raise ValueError(
-                        f"{name} is missing {len(missing_times)} "
-                        f"MLFC evaluation timestamps; "
-                        f"first: {missing_times[0]}"
+            # Distinguish new optional representations without changing
+            # the default map filename convention.
+            if METRIC_KIND != "maps":
+                common_path /= f"time_agg_{safe_label(HOVMOLLER_TIME_AGG)}"
+
+            if has_neural_members:
+                common_path /= f"neural_{NEURAL_MEMBER if NEURAL_MEMBER is not None else 'metric_mean'}"
+
+            filename = f"{s.var_fc}_{metric}_{plot_model}_lead_{label}.png"
+            local_file = s.plot_dir / common_path / filename
+            out_file = (
+                COMMON_PLOT_DIR / reference_key / common_path / filename
+                if shared else local_file
+            )
+
+            if not out_file.exists() or regenerate:
+                if not shared and out_file.is_symlink():
+                    out_file.unlink()
+
+                render_metric_map(
+                    s, datasets, da,
+                    metric=metric,
+                    plot_model=plot_model,
+                    period_value=period_value,
+                    lead_value=lead_value,
+                    leadtime_agg_coord=leadtime_agg_coord,
+                    period_dim=period_dim,
+                    out_file=out_file,
+                )
+                saved += 1
+
+            if shared:
+                link_reference_plot(out_file, local_file)
+
+            if significance is not None:
+                significance_file = out_file.with_stem(f"{out_file.stem}_significance")
+
+                if not significance_file.exists() or regenerate:
+                    render_metric_map(
+                        s, datasets, da,
+                        metric=metric,
+                        plot_model=plot_model,
+                        period_value=period_value,
+                        lead_value=lead_value,
+                        leadtime_agg_coord=leadtime_agg_coord,
+                        period_dim=period_dim,
+                        out_file=significance_file,
+                        significance=significance,
                     )
+                    saved += 1
 
-            fc = fc.sel({time_dim: evaluation_times})
-            an = an.sel({time_dim: evaluation_times})
+    return saved
 
-            print(
-                f"Aligned FC, AN, MLFC to "
-                f"{len(evaluation_times)} evaluation timestamps"
-            )
+# ==========================================================
+# Experiment orchestration
+# ==========================================================
 
-        fc_clim, an_clim, mlfc_clim = calculate_save_and_subset_climatologies(
-            s,
-            leadtime_units=LEADTIME_UNITS,
-            force=RECALCULATE_CLIMATOLOGY,
-            clim_period=CLIM_PERIOD,
-            rolling_window=CLIM_ROLLING_WINDOW,
-            rolling_center=True,
-            rolling_min_periods=1,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=clim_time_range,
-            time_start=None,
-            interpolate=INTERPOLATE,
-            engine="zarr",
-            build_analysis=BUILD_ANALYSIS,
-            coord_rename_fc=None,
-            coord_rename_an=None,
-        )
-        mlfc_clim = mlfc_clim.assign_coords(leadtime=s.leadtimes) if mlfc_clim is not None else None
+def plot_experiment(s: Settings) -> int:
+    required_models = get_required_models(PLOT_MODELS, MODEL_COMPARISONS)
 
-        leadtime_dim = fc.earthml.guessed_dims.leadtime
-        selected_leadtimes = s.leadtimes if LEADTIMES is None else LEADTIMES
-        missing_leadtimes = set(selected_leadtimes) - set(s.leadtimes)
-        if missing_leadtimes:
-            raise ValueError(
-                f"Requested leadtimes {sorted(missing_leadtimes)} are unavailable; "
-                f"available: {list(s.leadtimes)}"
-            )
-        fc = fc.sel({leadtime_dim: selected_leadtimes})
-        an = an.sel({leadtime_dim: selected_leadtimes})
-        fc_clim = fc_clim.sel({leadtime_dim: selected_leadtimes})
-        an_clim = an_clim.sel({leadtime_dim: selected_leadtimes})
-        if mlfc is not None:
-            mlfc = mlfc.sel({leadtime_dim: selected_leadtimes})
-        if mlfc_clim is not None:
-            mlfc_clim = mlfc_clim.sel({leadtime_dim: selected_leadtimes})
+    datasets = prepare_metric_datasets(
+        s,
+        time_range=TIME_RANGE,
+        clim_time_range=CLIM_TIME_RANGE,
+        inference_period=INFERENCE_PERIOD,
+        leadtimes=LEADTIMES,
+        lat_range=LAT_RANGE,
+        lon_range=LON_RANGE,
+        clim_period=CLIM_PERIOD,
+        clim_rolling_window=CLIM_ROLLING_WINDOW,
+        interpolate=INTERPOLATE,
+        build_analysis=BUILD_ANALYSIS,
+        recalculate_climatology=RECALCULATE_CLIMATOLOGY,
+        models=required_models,
+    )
 
-        # fc corrected with analysis clim
-        fc_clim_da = stack_hour_clim(fc_clim[s.var_fc], CLIM_PERIOD)
-        an_clim_da = stack_hour_clim(an_clim[s.var_an], CLIM_PERIOD)
+    leadtime_agg_coord = (
+        datasets.leadtime_dim if LEADTIME_AGG_MODE == "single" else "leadtime_seasonal"
+    )
+    period_dim = f"{PERIOD_REFERENCE}_{datasets.clim_period.value}"
 
-        fc_anom_da = groupby_period(fc[s.var_fc], an.earthml.guessed_dims.time, CLIM_PERIOD) - fc_clim_da
-        clim_fc = (groupby_period(fc_anom_da, an.earthml.guessed_dims.time, CLIM_PERIOD) + an_clim_da).to_dataset(name=s.var_fc)
+    if LEADTIME_AGG_MODE != "single" and not s.seasonal_leadtime_windows:
+        raise ValueError(f"No seasonal leadtime windows for {s.output_name}")
 
-        realization_dim = fc.earthml.guessed_dims.realization
-        an_clim_for_fc = an_clim
-        if (
-            realization_dim is not None
-            and realization_dim in fc.dims
-            and realization_dim not in an_clim_for_fc.dims
-        ):
-            an_clim_for_fc = an_clim_for_fc.expand_dims(
-                {
-                    realization_dim: fc[realization_dim]
-                }
-            )
+    print(f"Generate {LEADTIME_AGG_MODE} {METRIC_KIND} for {s.output_name}")
 
-        model_datasets = {
-            "fc": fc,
-            "clim-fc": clim_fc,
-            "mlfc": mlfc,
-        }
+    # ----------------------------------------------------------
+    # Calculate metrics for all models before any comparisons
+    # ----------------------------------------------------------
 
-        model_climatologies = {
-            "fc": fc_clim,
-            "clim-fc": an_clim_for_fc,
-            "mlfc": mlfc_clim,
-        }
+    metrics_by_model = calculate_model_metrics(
+        s,
+        datasets,
+        metrics=METRICS,
+        metric_kind=METRIC_KIND,
+        leadtime_agg=LEADTIME_AGG_MODE,
+        leadtime_agg_coord=leadtime_agg_coord,
+        period_reference=PERIOD_REFERENCE,
+        period_dim=period_dim,
+        periods_requested=PERIODS_REQUESTED,
+        orography_path=OROGRAPHY_PATH,
+        improvement_units=IMPROVEMENT_UNITS,
+    )
 
-        model_plot_folders = {
-            "fc": COMMON_PLOT_DIR,
-            "clim-fc": COMMON_PLOT_DIR,
-            "mlfc": OUTPUT_ROOT / s.output_name / "plots",
-        }
+    # Preserve the original Hovmoller semantics: aggregate metrics before
+    # calculating improvements, rather than average improvement ratios.
+    metrics_by_model = {
+        model: prepare_plot_metrics(ds)
+        for model, ds in metrics_by_model.items()
+    }
 
-        metric_maps_by_model: dict[str, xr.Dataset] = {}
-        significance_by_comparison: dict[tuple[str, str, str], xr.Dataset] = {}
+    comparisons = calculate_metric_comparisons(
+        metrics_by_model,
+        metrics=[m for m in METRICS if m not in {"rank_histogram", "rank_histogram_anom"}],
+        comparisons=MODEL_COMPARISONS,
+        improvement_units=IMPROVEMENT_UNITS,
+    )
 
-        required_models = tuple(dict.fromkeys([
-            *PLOT_MODELS,
-            *(m for pair in MODEL_COMPARISONS for m in pair),
-        ]))
-        for model in required_models:
-            ds = model_datasets[model]
-            ds_clim = model_climatologies[model]
+    significance_by_comparison = calculate_significance(
+        s,
+        datasets,
+        comparisons=comparisons,
+        leadtime_agg_coord=leadtime_agg_coord,
+        period_dim=period_dim,
+    )
 
-            if ds is None or ds_clim is None:
+    # ----------------------------------------------------------
+    # Plot absolute metrics and improvements
+    # ----------------------------------------------------------
+
+    reference_key = (
+        reference_plot_key(s, datasets)
+        if any(model in {"fc", "clim-fc"} for model in PLOT_MODELS)
+        else ""
+    )
+    saved = 0
+
+    for model in PLOT_MODELS:
+        ds = metrics_by_model[model]
+
+        for metric in METRICS:
+            if metric not in ds or metric in {"rank_histogram", "rank_histogram_anom"}:
                 continue
 
-            deterministic_metrics = [
-                m for m in metrics_to_compute
-                if is_deterministic(m)
-            ]
+            saved += plot_metric_fields(
+                s, datasets, ds[metric],
+                metric=metric,
+                plot_model=model,
+                leadtime_agg_coord=leadtime_agg_coord,
+                period_dim=period_dim,
+                reference_key=reference_key,
+            )
 
-            probabilistic_metrics = [
-                m for m in metrics_to_compute
-                if is_probabilistic(m)
-            ]
+    for comparison, metrics in comparisons.items():
+        for metric, improvements in metrics.items():
+            significance = significance_by_comparison.get((*comparison, metric))
 
-            metric_maps_det = xr.Dataset()
-            metric_maps_prob = xr.Dataset()
-            if len(deterministic_metrics) != 0:
-                print(f"Get {model} deterministic metric maps")
-                metric_maps_det = get_metrics(
-                    an=an,
-                    fc=ds,
-                    var=s.var_fc,
-                    metric_kind=METRIC_KIND,
-                    leadtime_agg=LEADTIME_AGG_MODE, # "single", "aggregated", "seasonal_window"
-                    realization_agg=True,
-                    an_clim=an_clim,
-                    fc_clim=ds_clim,
-                    orography_path=OROGRAPHY_PATH,
-                    metrics=deterministic_metrics,
-                    leadtime_windows=s.seasonal_leadtime_windows,
+            for plot_model, da in improvements.items():
+                saved += plot_metric_fields(
+                    s, datasets, da,
+                    metric=metric,
+                    plot_model=plot_model,
                     leadtime_agg_coord=leadtime_agg_coord,
-                    clim_period=CLIM_PERIOD,
-                    period_reference=PERIOD_REFERENCE,
                     period_dim=period_dim,
-                    periods_requested=PERIODS_REQUESTED,
-                    leadtime_unit=LEADTIME_UNITS,
-                    align=False,
-                    fair_correction=False,
-                )
-            if len(probabilistic_metrics) != 0:
-                print(f"Get {model} probabilistic metric maps")
-                metric_maps_prob = get_metrics(
-                    an=an,
-                    fc=ds,
-                    var=s.var_fc,
-                    metric_kind=METRIC_KIND,
-                    leadtime_agg=LEADTIME_AGG_MODE, # "single", "aggregated", "seasonal_window"
-                    realization_agg=False,
-                    an_clim=an_clim,
-                    fc_clim=ds_clim,
-                    orography_path=OROGRAPHY_PATH,
-                    metrics=probabilistic_metrics,
-                    leadtime_windows=s.seasonal_leadtime_windows,
-                    leadtime_agg_coord=leadtime_agg_coord,
-                    clim_period=CLIM_PERIOD,
-                    period_reference=PERIOD_REFERENCE,
-                    period_dim=period_dim,
-                    periods_requested=PERIODS_REQUESTED,
-                    leadtime_unit=LEADTIME_UNITS,
-                    align=False,
-                    fair_correction=False,
+                    reference_key=reference_key,
+                    comparison=comparison,
+                    significance=significance,
                 )
 
-            metric_maps = xr.merge([metric_maps_det, metric_maps_prob])
+    return saved
 
-            if METRIC_KIND in {"time_lon", "time_lat"}:
-                time_dim = metric_maps.earthml.guessed_dims.time
+# ==========================================================
+# Main
+# ==========================================================
 
-                if time_dim is None or time_dim not in metric_maps.dims:
-                    raise ValueError(
-                        f"Cannot calculate monthly Hovmöller: "
-                        f"no time dimension found in {metric_maps.dims}"
-                    )
+def main() -> None:
+    validate_plot_configuration()
+    root, settings = get_selection()
+    print(f"Found {len(settings)} matching experiment(s) in {root}")
 
-                # TODO support _hour groups
-                metric_maps = metric_maps.groupby(f"{time_dim}.{HOVMOLLER_TIME_AGG}").mean(time_dim, skipna=True)
+    saved = 0
+    for s in settings:
+        saved += plot_experiment(s)
 
-            # =====================================================
-            # Statistical significance of model comparisons
-            # =====================================================
-
-            metric_maps_by_model[model] = metric_maps
-
-            if (
-                PLOT_SIGNIFICANCE
-                and METRIC_KIND == "maps"
-            ):
-                for baseline_model, target_model in MODEL_COMPARISONS:
-
-                    if target_model != model:
-                        continue
-
-                    if baseline_model not in metric_maps_by_model:
-                        continue
-
-                    baseline_ds = model_datasets[baseline_model]
-                    target_ds = model_datasets[target_model]
-
-                    baseline_clim_ds = model_climatologies[baseline_model]
-                    target_clim_ds = model_climatologies[target_model]
-
-                    if (
-                        baseline_ds is None
-                        or target_ds is None
-                        or baseline_clim_ds is None
-                        or target_clim_ds is None
-                    ):
-                        continue
-
-                    significance_metrics = [
-                        m
-                        for m in METRICS
-                        if (
-                            m != "rank_histogram"
-                            and m in metric_maps_by_model[baseline_model]
-                            and m in metric_maps_by_model[target_model]
-                        )
-                    ]
-
-                    for m in significance_metrics:
-                        print(
-                            f"Get significance for {m} "
-                            f"({baseline_model} -> {target_model})"
-                        )
-
-                        significance_by_comparison[
-                            baseline_model,
-                            target_model,
-                            m,
-                        ] = get_metric_improvement_significance(
-                            an=an,
-                            fc=baseline_ds,
-                            mlfc=target_ds,
-                            var_fc=s.var_fc,
-                            var_an=s.var_an,
-                            metric=m,
-                            metric_kind="maps",
-                            leadtime_agg=LEADTIME_AGG_MODE,
-                            realization_agg=is_deterministic(m),
-                            fc_clim=baseline_clim_ds,
-                            mlfc_clim=target_clim_ds,
-                            an_clim=an_clim,
-                            leadtime_windows=s.seasonal_leadtime_windows,
-                            leadtime_agg_coord=leadtime_agg_coord,
-                            clim_period=CLIM_PERIOD,
-                            period_dim=period_dim,
-                            periods_requested=PERIODS_REQUESTED,
-                            n_bootstrap=SIGNIFICANCE_N_BOOTSTRAP,
-                            block_size=SIGNIFICANCE_BLOCK_SIZE,
-                            confidence_level=SIGNIFICANCE_CONFIDENCE_LEVEL,
-                            seed=SIGNIFICANCE_SEED,
-                            align=False,
-                            fair_correction=False,
-                        )
-
-            available_metrics = [
-                str(x) for x in metric_maps.data_vars
-                if str(x) in METRICS and str(x) != "rank_histogram"
-            ]
-
-            available_periods = [
-                str(x) for x in metric_maps[period_dim].values
-                if str(x) in PERIODS_REQUESTED
-            ]
-
-            print(f"Plotting {model} metrics {available_metrics} for periods {available_periods} for exp {s.output_name}")
-
-            for m in available_metrics:
-                # ----------------------------------------------------------
-                # DataArrays to plot
-                #
-                # value:
-                #   (
-                #       dataarray,
-                #       baseline_model,
-                #       target_model,
-                #   )
-                #
-                # baseline/target are None for ordinary metric maps.
-                # ----------------------------------------------------------
-
-                dataarrays_to_plot: dict[
-                    str,
-                    tuple[xr.DataArray, str | None, str | None],
-                ] = (
-                    {model: (metric_maps[m], None, None)}
-                    if model in PLOT_MODELS else {}
-                )
-
-                # ==========================================================
-                # Build requested model comparisons
-                # ==========================================================
-
-                for baseline_model, target_model in MODEL_COMPARISONS:
-                    # Comparison is generated when its target model is the model currently being processed
-                    if target_model != model:
-                        continue
-
-                    if baseline_model not in metric_maps_by_model:
-                        continue
-
-                    if m not in metric_maps_by_model[baseline_model]:
-                        continue
-
-                    improvements = build_metric_improvements(
-                        metric_maps_by_model[baseline_model],
-                        metric_maps_by_model[target_model],
-                        metric=m,
-                        baseline_model=baseline_model,
-                        target_model=target_model,
-                    )
-
-                    for plot_model, dataarray in improvements.items():
-                        dataarrays_to_plot[plot_model] = (
-                            dataarray,
-                            baseline_model,
-                            target_model,
-                        )
-
-                # ==========================================================
-                # Plot
-                # ==========================================================
-
-                for (
-                    plot_model,
-                    (
-                        dataarray,
-                        comparison_baseline,
-                        comparison_target,
-                    ),
-                ) in dataarrays_to_plot.items():
-                    is_improvement = (
-                        comparison_baseline is not None
-                        and comparison_target is not None
-                    )
-
-                    for period_value in available_periods:
-                        for lead_value in dataarray[leadtime_agg_coord].values:
-                            label = safe_label(
-                                lead_label(
-                                    dataarray,
-                                    lead_value,
-                                    leadtime_agg_coord,
-                                )
-                            )
-
-                            common_path = (
-                                Path(METRIC_KIND)
-                                / "metrics"
-                                / safe_label(period_dim)
-                                / safe_label(period_value)
-                                / (
-                                    f"time_{safe_label(valid_time_range)}"
-                                    f"_lat_{safe_label(LAT_RANGE)}"
-                                    f"_lon_{safe_label(LON_RANGE)}"
-                                )
-                                / m
-                                / LEADTIME_AGG_MODE
-                            )
-
-                            filename = (
-                                f"{s.var_fc}_{m}_{plot_model}"
-                                f"_lead_{label}.png"
-                            )
-
-                            out_file = (
-                                model_plot_folders[model]
-                                / common_path
-                                / filename
-                            )
-
-                            link = (
-                                model_plot_folders["mlfc"]
-                                / common_path
-                                / filename
-                            )
-
-                            # ==================================================
-                            # Significance for this exact comparison
-                            # ==================================================
-
-                            significance = None
-
-                            if (
-                                PLOT_SIGNIFICANCE
-                                and is_improvement
-                            ):
-                                significance_key = (
-                                    comparison_baseline,
-                                    comparison_target,
-                                    m,
-                                )
-
-                                if (
-                                    significance_key
-                                    in significance_by_comparison
-                                ):
-                                    significance = (
-                                        significance_by_comparison[
-                                            significance_key
-                                        ]["significant"]
-                                    )
-
-                            force_regenerate = (
-                                "improvement" in REGENERATE_PLOTS
-                                if is_improvement
-                                else model in REGENERATE_PLOTS
-                            )
-
-                            # ==================================================
-                            # Normal plot
-                            # ==================================================
-
-                            if (
-                                not out_file.exists()
-                                or force_regenerate
-                            ):
-                                print(f"Saving map {out_file}")
-
-                                plot_map(
-                                    dataarray,
-                                    var=s.var_fc,
-                                    metric=m,
-                                    model=plot_model,
-                                    start_period=period_value,
-                                    lead_value=lead_value,
-                                    out_file=out_file,
-                                    time_range=valid_time_range,
-                                    leadtime_dim=leadtime_agg_coord,
-                                    leadtime_units=LEADTIME_UNITS,
-                                    period_dim=period_dim,
-                                    clim_period=(
-                                        None
-                                        if METRIC_KIND == "map"
-                                        else HOVMOLLER_TIME_AGG
-                                    ),
-                                    var_plot_config=VARIABLE_PLOT_CONFIG,
-                                    impro_plot_config=IMPROVEMENT_PLOT_CONFIG,
-                                    plot_kind=METRIC_KIND,
-                                    plot_type=PLOT_TYPE,
-                                    plot_title=PLOT_TITLE,
-                                    plot_labels=PLOT_LABELS,
-                                    title_size=TITLE_SIZE,
-                                    label_size=LABEL_SIZE,
-                                    tick_size=TICK_SIZE,
-                                    dpi=DPI,
-                                    title_strftime=TITLE_STRFTIME,
-                                    significance=None,
-                                    regions=HIGHLIGHTED_REGIONS if METRIC_KIND == "maps" else None,
-                                )
-
-                                n += 1
-
-                            # ==================================================
-                            # Additional plot with significance stippling
-                            # ==================================================
-
-                            if significance is not None:
-                                significance_out_file = (
-                                    out_file.parent
-                                    / (
-                                        f"{out_file.stem}"
-                                        f"_significance"
-                                        f"{out_file.suffix}"
-                                    )
-                                )
-
-                                if (
-                                    not significance_out_file.exists()
-                                    or force_regenerate
-                                ):
-                                    print(
-                                        "Saving significance map "
-                                        f"{significance_out_file}"
-                                    )
-
-                                    plot_map(
-                                        dataarray,
-                                        var=s.var_fc,
-                                        metric=m,
-                                        model=plot_model,
-                                        start_period=period_value,
-                                        lead_value=lead_value,
-                                        out_file=significance_out_file,
-                                        time_range=valid_time_range,
-                                        leadtime_dim=leadtime_agg_coord,
-                                        leadtime_units=LEADTIME_UNITS,
-                                        period_dim=period_dim,
-                                        clim_period=(
-                                            None
-                                            if METRIC_KIND == "map"
-                                            else HOVMOLLER_TIME_AGG
-                                        ),
-                                        var_plot_config=VARIABLE_PLOT_CONFIG,
-                                        impro_plot_config=IMPROVEMENT_PLOT_CONFIG,
-                                        plot_kind=METRIC_KIND,
-                                        plot_type=PLOT_TYPE,
-                                        plot_title=PLOT_TITLE,
-                                        plot_labels=PLOT_LABELS,
-                                        title_size=TITLE_SIZE,
-                                        label_size=LABEL_SIZE,
-                                        tick_size=TICK_SIZE,
-                                        dpi=DPI,
-                                        title_strftime=TITLE_STRFTIME,
-                                        significance=significance,
-                                        significance_stride=SIGNIFICANCE_STRIDE,
-                                        significance_size=SIGNIFICANCE_SIZE,
-                                        significance_alpha=SIGNIFICANCE_ALPHA,
-                                        regions=HIGHLIGHTED_REGIONS if METRIC_KIND == "maps" else None,
-                                    )
-
-                                    n += 1
-
-                            if (
-                                model in ("fc", "clim-fc")
-                                and not link.exists()
-                            ):
-                                link.parent.mkdir(
-                                    parents=True,
-                                    exist_ok=True,
-                                )
-                                link.symlink_to(
-                                    out_file.resolve()
-                                )
-
-    print(f"Done. Saved {n} plots.")
+    print(f"Done. Saved {saved} plots.")
 
 
 if __name__ == "__main__":

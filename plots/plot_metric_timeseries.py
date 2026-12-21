@@ -1,73 +1,40 @@
-from typing import Literal
+from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
-import numpy as np
+from selection import (
+    OROGRAPHY_PATH,
+    configure_matplotlib,
+    get_selection,
+)
+
+configure_matplotlib()
+
 import pandas as pd
 import xarray as xr
-
-from matplotlib.path import Path as MplPath
-
-import warnings
-from dask.array import PerformanceWarning
-warnings.simplefilter("ignore", FutureWarning)
-warnings.filterwarnings(
-    "ignore",
-    category=PerformanceWarning,
-)
-
-import earthml
-from earthml import (
-    LeadtimeUnit,
-    ClimPeriod,
-    get_experiment_configs,
-    get_and_subset_datasets,
-)
+from earthml import ClimPeriod, Settings
+from earthml.base.datasets import select_time_range
 from earthml.metrics import (
     STD_REFERENCE_METRICS,
+    ImprovementUnit,
     LeadtimeAgg,
     is_deterministic,
-    is_probabilistic,
-    get_metrics,
-    calculate_save_and_subset_climatologies,
-    stack_hour_clim,
-    groupby_period,
-    build_metric_improvements,
     metric_improved_indicator,
 )
-from earthml.plots import (
-    safe_label,
-    lead_label,
-    plot_timeseries,
+from earthml.plots import lead_label, plot_metric_timeseries, safe_label
+from earthml.plots.utils import get_improvement_unit_from_model
+from metrics import (
+    MetricDatasets,
+    ModelComparison,
+    ModelName,
+    TimeRange,
+    calculate_metric_comparisons,
+    calculate_model_metrics,
+    get_required_models,
+    prepare_metric_datasets,
+    resolve_inference_selection,
 )
-from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS
-
-
-# ==========================================================
-# Paths
-# ==========================================================
-
-# Seasonal
-EXP_NAME = "experiments"
-
-# Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_target"
-# EXP_NAME = "weather_atmo_architecture"
-
-EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
-)
-
-OUTPUT_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/plots/{EXP_NAME}"
-)
-
-OROGRAPHY_PATH = Path(
-    "/Users/jacopodallaglio/ML/training/seasonal/data/input/era5_orography.zarr"
-    # "/work/cmcc/jd19424/ML/MLBC/data/orography/era5_orography.zarr"
-)
+from spatial import subset_spatial_region
 
 # ==========================================================
 # Plot generation
@@ -75,18 +42,16 @@ OROGRAPHY_PATH = Path(
 
 PLOT_ABSOLUTE_TIMESERIES = True
 PLOT_IMPROVEMENT_TIMESERIES = True
-
-# ==========================================================
-# Global flag
-# ==========================================================
-
-# INTERPOLATE = True # seasonal
-INTERPOLATE = False # weather
-
-BUILD_ANALYSIS = True
-
-RECALCULATE_CLIMATOLOGY = False
 REGENERATE_PLOTS = True
+SKIP_INCOMPLETE_EXPERIMENTS = True
+
+# ==========================================================
+# Data processing
+# ==========================================================
+
+INTERPOLATE: bool | None = None
+BUILD_ANALYSIS = True
+RECALCULATE_CLIMATOLOGY = False
 
 # ==========================================================
 # Physical ensemble
@@ -94,7 +59,7 @@ REGENERATE_PLOTS = True
 
 PLOT_PHYSICAL_MEMBERS = False
 PLOT_PHYSICAL_SPREAD = False
-PHYSICAL_SPREAD = "std" # "std" or "minmax"
+PHYSICAL_SPREAD: Literal["std", "minmax"] = "std"
 
 PHYSICAL_MEMBER_ALPHA = 0.25
 PHYSICAL_MEMBER_LINEWIDTH = 0.6
@@ -106,7 +71,7 @@ PHYSICAL_MEMBER_LINESTYLE = "-"
 
 PLOT_NEURAL_MEMBERS = False
 PLOT_NEURAL_SPREAD = False
-NEURAL_SPREAD = "minmax"
+NEURAL_SPREAD: Literal["std", "minmax"] = "minmax"
 
 NEURAL_SPREAD_ALPHA = 0.18
 NEURAL_MEMBER_ALPHA = 0.35
@@ -143,7 +108,6 @@ MODEL_LINESTYLES = {
 }
 
 TIMESERIES_LINEWIDTH = 1.5
-
 TIMESERIES_MEAN_LINEWIDTH = 1.5
 TIMESERIES_MEAN_LINESTYLE = "--"
 
@@ -151,28 +115,31 @@ TIMESERIES_MEAN_LINESTYLE = "--"
 # Absolute timeseries configuration
 # ==========================================================
 
-PLOT_MODELS = (
+PLOT_MODELS: tuple[ModelName, ...] = (
     "fc",
+    # "clim-fc",
     "mlfc",
 )
 
-METRIC_LIMITS = None
+METRIC_LIMITS: tuple[float, float] | None = None
 
 # ==========================================================
 # Improvement timeseries configuration
 # ==========================================================
 
-METRIC_IMPROVEMENT_LIMITS = {
-    # "Δ": (-0.5, 1.2),
+METRIC_IMPROVEMENT_LIMITS: dict[ImprovementUnit, tuple[float, float] | None] = {
     "Δ": None,
     "%": None,
     "normalized": None,
 }
 
-MODEL_COMPARISONS = (
+MODEL_COMPARISONS: tuple[ModelComparison, ...] = (
     ("fc", "mlfc"),
+    # ("fc", "clim-fc"),
+    # ("clim-fc", "mlfc"),
 )
-IMPROVEMENT_UNITS = ("%", "Δ")
+
+IMPROVEMENT_UNITS: tuple[ImprovementUnit, ...] | None = ("%", "Δ")
 TIMESERIES_IMPROVED_PERCENTAGE = True
 
 # ==========================================================
@@ -180,7 +147,7 @@ TIMESERIES_IMPROVED_PERCENTAGE = True
 # ==========================================================
 
 # Number of metric samples, not number of days.
-ROLLING_MEAN_WINDOW = None
+ROLLING_MEAN_WINDOW: int | None = None
 # ROLLING_MEAN_WINDOW = 30
 ROLLING_MEAN_CENTER = True
 ROLLING_MEAN_MIN_PERIODS = 1
@@ -191,7 +158,7 @@ ROLLING_MEAN_MIN_PERIODS = 1
 
 EXTREMA_PERIODS: tuple[
     Literal["train", "val", "test", "full"],
-    ...
+    ...,
 ] = ("test",)
 
 EXTREMA_N_MIN = 5
@@ -199,8 +166,8 @@ EXTREMA_N_MAX = 20
 
 # EXTREMA_MIN_RANKS = None
 # EXTREMA_MAX_RANKS = None
-EXTREMA_MIN_RANKS = (4,)
-EXTREMA_MAX_RANKS = (14,)
+EXTREMA_MIN_RANKS: tuple[int, ...] | None = (4,)
+EXTREMA_MAX_RANKS: tuple[int, ...] | None = (14,)
 
 EXTREMA_ANNOTATE = True
 EXTREMA_PRINT = True
@@ -218,12 +185,11 @@ ANNOTATE_TIMES: tuple[str, ...] = (
 # Climatology
 # ==========================================================
 
-CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
-CLIM_ROLLING_WINDOW = None
-# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR_HOUR
+CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
+CLIM_ROLLING_WINDOW: int | None = None
+# CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
 # CLIM_ROLLING_WINDOW = 31
-# CLIM_PERIOD: ClimPeriod = ClimPeriod.DAYOFYEAR
-# CLIM_ROLLING_WINDOW = None
+# CLIM_PERIOD = ClimPeriod.DAYOFYEAR
 
 PERIOD_REFERENCE: Literal["init", "valid"] = "init"
 
@@ -231,34 +197,22 @@ PERIOD_REFERENCE: Literal["init", "valid"] = "init"
 # Time selection
 # ==========================================================
 
-TIME_RANGE: tuple[str, str] | Literal[
-    "train", "val", "test", "train_val", "full"
-] = (
-    "test"
-    # ("2025-02-01", "2025-02-28")
-)
+TIME_RANGE: TimeRange = "test"
+# TIME_RANGE = ("2025-02-01", "2025-02-28")
 
-CLIM_TIME_RANGE: tuple[str, str] | Literal[
-    "train", "val", "test", "train_val", "full"
-] = (
-    "train" # seasonal
-    # "train_val" # weather
-)
+CLIM_TIME_RANGE: TimeRange = "train"
+# CLIM_TIME_RANGE = "train_val"
 
-INFERENCE_PERIOD: tuple[str, str] | None = None
+INFERENCE_PERIOD: TimeRange | None = None
 
 PERIODS_REQUESTED = ["all"]
 
 # ==========================================================
-# Lead-time aggregation and selection
+# Leadtime aggregation and selection
 # ==========================================================
 
-LEADTIME_UNITS = LeadtimeUnit.MONTHS
-# LEADTIME_UNITS = LeadtimeUnit.HOURS
-
 LEADTIME_AGG_MODE: LeadtimeAgg = "single"
-
-LEADTIMES = None # use all experiment leadtimes
+LEADTIMES: list[int] | None = None
 # LEADTIMES = [24, 48, 72]
 
 # ==========================================================
@@ -308,7 +262,6 @@ METRICS = [
     # "mse_skill_clim",
     # "rmse_skill_clim",
     # "mae_skill_clim",
-
     # "mse_anom_skill_clim",
     # "rmse_anom_skill_clim",
     # "mae_anom_skill_clim",
@@ -355,61 +308,12 @@ METRICS = [
 ]
 
 # ==========================================================
-# Experiment selection
-# ==========================================================
-
-VARIABLES = [
-    # Atmosphere
-    # "mslp",
-    "t2m",
-    # "d2m",
-    # "u10",
-    # "v10",
-    # "sst",
-    # "tprate",
-    # "tcc",
-    # Ocean
-    # "mlotst",
-    # "ssh",
-    # "sss",
-    # "t20d",
-]
-
-REGIONS = [
-    # "ConUS",
-    # "Europe",
-    # "Pacific",
-    "World",
-    # None,
-]
-
-FILTERS = dict(
-    net_name="SmaAt_UNet",
-    target_mode="residual",
-    loss_name="GeoMaskedMSELoss",
-    # train_start="2019-10-14",
-    # train_subsamples=1000,
-    # train_subsamples=None,
-    # normalization_input_mean="sample",
-    # normalization_input_std="sample",
-    # normalization_input_mean="channel",
-    # normalization_input_std="channel",
-    # normalization_target_mean="sample",
-    # normalization_target_std="sample",
-    # extra_input_variables=(),
-    # sample_target_mean="input",
-    # sample_target_std="input",
-    # extra_suffix_folder="",
-    # extra_suffix_folder="baseC64RR8_smaaunet",
-)
-
-# ==========================================================
 # Spatial subset
 # ==========================================================
 
 # LOCATIONS = SEA_LOCATIONS
 # LOCATIONS = CITY_LOCATIONS
-LOCATIONS = {"all": None}
+LOCATIONS: dict[str, dict | None] = {"all": None}
 
 # LOCATIONS = {
 #     "Central ConUS": {
@@ -419,983 +323,705 @@ LOCATIONS = {"all": None}
 #     },
 # }
 
+# ==========================================================
+# Experiment validation
+# ==========================================================
 
-def main() -> None:
+def validate_plot_configuration() -> None:
     if not (PLOT_ABSOLUTE_TIMESERIES or PLOT_IMPROVEMENT_TIMESERIES):
-        raise ValueError("No timeseries plot types enabled")
+        raise ValueError("No timeseries plot types enabled.")
 
-    metrics_to_compute = list(METRICS)
+    if PLOT_ABSOLUTE_TIMESERIES and not PLOT_MODELS:
+        raise ValueError("No absolute timeseries models selected.")
 
-    # ==========================================================
-    # Experiment selection
-    # ==========================================================
+    if PLOT_IMPROVEMENT_TIMESERIES and not MODEL_COMPARISONS:
+        raise ValueError("No model comparisons selected.")
 
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        var_fc=set(VARIABLES),
-        region_name=set(REGIONS),
-        **FILTERS,
+    if not METRICS or not PERIODS_REQUESTED or not LOCATIONS:
+        raise ValueError("Select at least one metric, period and location.")
+
+    if PERIOD_REFERENCE == "valid" and LEADTIME_AGG_MODE == "aggregated":
+        raise ValueError(
+            "Valid-time grouping requires single leadtimes or seasonal_window."
+        )
+
+    if ROLLING_MEAN_WINDOW is not None and not (
+        1 <= ROLLING_MEAN_MIN_PERIODS <= ROLLING_MEAN_WINDOW
+    ):
+        raise ValueError("Invalid rolling window/min_periods configuration.")
+
+
+def missing_corrected_paths(s: Settings) -> list[Path]:
+    """Identify missing prediction stores for the requested evaluation range."""
+
+    if INFERENCE_PERIOD is not None:
+        # The shared helper also validates the requested inference range.
+        try:
+            resolve_inference_selection(s, TIME_RANGE, INFERENCE_PERIOD)
+        except FileNotFoundError:
+            start, end = select_time_range(s, INFERENCE_PERIOD)
+            return [s.exp_dir / "inference" / f"{start}_{end}" / "test_corrected.zarr"]
+        return []
+
+    if TIME_RANGE in ("train", "val", "test"):
+        splits = (TIME_RANGE,)
+
+    elif TIME_RANGE == "train_val":
+        splits = ("train", "val")
+
+    elif TIME_RANGE == "full":
+        splits = ("train", "val", "test")
+
+    else:
+        start, end = map(pd.Timestamp, select_time_range(s, TIME_RANGE))
+        splits = tuple(
+            split
+            for split in ("train", "val", "test")
+            if pd.Timestamp(getattr(s, f"{split}_start")) <= end
+            and pd.Timestamp(getattr(s, f"{split}_end")) >= start
+        )
+
+    return [
+        path
+        for split in splits
+        if not (path := getattr(s, f"output_mlfc_{split}")).exists()
+    ]
+
+# ==========================================================
+# Dataset preparation
+# ==========================================================
+
+def subset_metric_datasets(
+    datasets: MetricDatasets,
+    region: dict | None,
+) -> MetricDatasets:
+    if region is None:
+        return datasets
+
+    return replace(
+        datasets,
+        an=subset_spatial_region(datasets.an, region),
+        an_clim=subset_spatial_region(datasets.an_clim, region),
+        models={
+            model: subset_spatial_region(ds, region)
+            for model, ds in datasets.models.items()
+        },
+        climatologies={
+            model: subset_spatial_region(ds, region)
+            for model, ds in datasets.climatologies.items()
+        },
     )
 
-    # Skip unfinished experiments
-    split_paths = {
-        "train": "output_mlfc_train",
-        "val": "output_mlfc_val",
-        "test": "output_mlfc_test",
+
+def get_metric_kwargs(
+    *,
+    period: str,
+    period_dim: str,
+    leadtime_agg_coord: str,
+) -> dict:
+    return {
+        "metric_kind": "timeseries",
+        "leadtime_agg": LEADTIME_AGG_MODE,
+        "leadtime_agg_coord": leadtime_agg_coord,
+        "period_reference": PERIOD_REFERENCE,
+        "period_dim": period_dim,
+        "periods_requested": [period],
+        "orography_path": OROGRAPHY_PATH,
+        "neural_agg": "member",
+        "align": False,
+        "fair_correction": False,
     }
 
-    available_settings = []
 
-    for s in settings:
-        if not getattr(s, split_paths[TIME_RANGE]).exists():
-            print(
-                f"Skipping unfinished experiment: {s.output_name} "
-                f"(missing MLFC: {', '.join(TIME_RANGE)})"
-            )
-            continue
-
-        available_settings.append(s)
-
-    settings = available_settings
-
-    if not settings:
-        print("No completed experiments available")
-        return
-
-    print(f"Found {len(settings)} matching experiment(s)")
-
-    # ==========================================================
-    # Evaluation timestamps for each experiment
-    # ==========================================================
-
-    # Temporal encoding can shorten MLFC outputs
-    if TIME_RANGE in ("train", "val", "test"):
-        output_splits = (TIME_RANGE,)
-    else:
-        # For composite or explicit date ranges, gather all available
-        # corrected-output splits, then filter by each experiment's range
-        output_splits = ("train", "val", "test")
-
-    available_settings = []
-    evaluation_times_by_experiment = {}
-
-    for s in settings:
-        if TIME_RANGE == "train":
-            requested_range = (s.train_start, s.train_end)
-        elif TIME_RANGE == "val":
-            requested_range = (s.val_start, s.val_end)
-        elif TIME_RANGE == "test":
-            requested_range = (s.test_start, s.test_end)
-        elif TIME_RANGE == "train_val":
-            requested_range = (s.train_start, s.val_end)
-        elif TIME_RANGE == "full":
-            requested_range = (s.train_start, s.test_end)
-        elif isinstance(TIME_RANGE, tuple):
-            requested_range = TIME_RANGE
-        else:
-            raise ValueError(f"Invalid TIME_RANGE={TIME_RANGE!r}")
-
-        if INFERENCE_PERIOD is not None:
-            start, end = INFERENCE_PERIOD
-
-            paths = [
-                s.exp_dir / "inference" / f"{start}_{end}" / "test_corrected.zarr"
-            ]
-
-            # Same requested-window behavior as the data-loading branch
-            requested_start, requested_end = map(pd.Timestamp, requested_range)
-            inference_start, inference_end = map(pd.Timestamp, INFERENCE_PERIOD)
-
-            if not (inference_start <= requested_start and requested_end <= inference_end):
-                requested_range = INFERENCE_PERIOD
-        else:
-            paths = [getattr(s, f"output_mlfc_{split}") for split in output_splits]
-
-        missing_paths = [path for path in paths if not path.exists()]
-        if missing_paths:
-            print(
-                f"Skipping incomplete experiment {s.exp_dir.name}: "
-                f"missing {', '.join(path.name for path in missing_paths)}"
-            )
-            continue
-
-        available_times = None
-        for path in paths:
-            with xr.open_zarr(path, consolidated=False) as ds:
-                split_times = pd.DatetimeIndex(ds["time"].values)
-
-            if not split_times.is_unique:
-                raise ValueError(f"Duplicate timestamps in {path}")
-
-            available_times = (
-                split_times
-                if available_times is None
-                else available_times.union(split_times)
-            )
-
-        requested_start = pd.Timestamp(requested_range[0])
-        requested_end = pd.Timestamp(requested_range[1])
-
-        if isinstance(requested_range[1], str) and len(requested_range[1]) == 10:
-            requested_end += pd.Timedelta(days=1)
-            in_range = (
-                (available_times >= requested_start)
-                & (available_times < requested_end)
-            )
-        else:
-            in_range = (
-                (available_times >= requested_start)
-                & (available_times <= requested_end)
-            )
-
-        available_times = available_times[in_range]
-
-        if len(available_times) == 0:
-            print(f"Skipping experiment {s.exp_dir.name}: no corrected timestamps in requested range")
-            continue
-
-        evaluation_times_by_experiment[s.exp_dir.name] = available_times.sort_values()
-        available_settings.append(s)
-
-    settings = available_settings
-    if not settings:
-        raise ValueError("No experiments with corrected-forecast timestamps in the requested range")
-
-    print(f"Processing {len(settings)} experiment(s) with per-experiment timestamps")
-
-    n = 0
-
-    for s in settings:
-        # Time range
-        if TIME_RANGE == "train":
-            valid_time_range = (s.train_start, s.train_end)
-        elif TIME_RANGE == "val":
-            valid_time_range = (s.val_start, s.val_end)
-        elif TIME_RANGE == "test":
-            valid_time_range = (s.test_start, s.test_end)
-        elif TIME_RANGE == "train_val":
-            valid_time_range = (s.train_start, s.val_end)
-        elif TIME_RANGE == "full":
-            valid_time_range = (s.train_start, s.test_end)
-        elif isinstance(TIME_RANGE, tuple):
-            valid_time_range = TIME_RANGE
-        else:
-            raise ValueError(f"Invalid time_range={TIME_RANGE}")
-
-        mlfc_path = None
-
-        if INFERENCE_PERIOD is not None:
-            valid_start, valid_end = map(
-                pd.Timestamp,
-                valid_time_range,
-            )
-            inference_start, inference_end = map(
-                pd.Timestamp,
-                INFERENCE_PERIOD,
-            )
-
-            if (
-                inference_start <= valid_start
-                and valid_end <= inference_end
-            ):
-                valid_time_range = valid_time_range
-            else:
-                valid_time_range = INFERENCE_PERIOD
-
-            inference_start_str, inference_end_str = INFERENCE_PERIOD
-
-            mlfc_path = (
-                s.exp_dir
-                / "inference"
-                / f"{inference_start_str}_{inference_end_str}"
-                / "test_corrected.zarr"
-            )
-
-        # Climatology time range
-        if CLIM_TIME_RANGE == "train":
-            valid_clim_time_range = (s.train_start, s.train_end)
-        elif CLIM_TIME_RANGE == "val":
-            valid_clim_time_range = (s.val_start, s.val_end)
-        elif CLIM_TIME_RANGE == "test":
-            valid_clim_time_range = (s.test_start, s.test_end)
-        elif CLIM_TIME_RANGE == "train_val":
-            valid_clim_time_range = (s.train_start, s.val_end)
-        elif CLIM_TIME_RANGE == "full":
-            valid_clim_time_range = (s.train_start, s.test_end)
-        elif isinstance(CLIM_TIME_RANGE, tuple):
-            valid_clim_time_range = CLIM_TIME_RANGE
-        else:
-            raise ValueError(f"Invalid clim_time_range={CLIM_TIME_RANGE}")
-
-        # Whole available region spatial coordinates
-        whole_region_lat_lon = (
-            list(s.region.values())
-            if s.region is not None
-            else [None, None]
-        )
-
-        valid_lat_range = whole_region_lat_lon[0]
-        valid_lon_range = whole_region_lat_lon[1]
-
-        leadtime_agg_coord = (
-            "leadtime"
-            if LEADTIME_AGG_MODE == "single"
-            else "leadtime_seasonal"
-        )
-
-        period_dim = f"{PERIOD_REFERENCE}_{CLIM_PERIOD.value}"
-        period_label = period_dim.replace("_", " ").capitalize()
-
-        # Select and validate leadtimes
-        selected_leadtimes = (
-            s.leadtimes
-            if LEADTIMES is None
-            else LEADTIMES
-        )
-
-        missing_leadtimes = (
-            set(selected_leadtimes)
-            - set(s.leadtimes)
-        )
-
-        if missing_leadtimes:
-            raise ValueError(
-                f"Requested leadtimes {sorted(missing_leadtimes)} "
-                f"are not available for experiment. "
-                f"Available leadtimes: {list(s.leadtimes)}"
-            )
-
-        print(
-            f"Generate {LEADTIME_AGG_MODE} timeseries "
-            f"grouped by {period_dim} for "
-            f"{s.var_an, s.var_fc} in {s.region_name} "
-            f"(lon={valid_lon_range}, lat={valid_lat_range})"
-            f", leadtimes={selected_leadtimes}"
-            f", time={valid_time_range}"
-            f", clim={valid_clim_time_range}"
-        )
-
-        # ======================================================
-        # Data
-        # ======================================================
-
-        fc, an, mlfc = get_and_subset_datasets(
-            s,
-            leadtime_units=LEADTIME_UNITS,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_time_range,
-            interpolate=INTERPOLATE,
-            mlfc_path=mlfc_path,
-        )
-
-        # Align FC, analysis, and MLFC within this experiment only.
-        # Separate experiment plots retain their own maximum sample coverage.
-        evaluation_times = evaluation_times_by_experiment[s.exp_dir.name]
-        print(f"Evaluation timestamps for {s.exp_dir.name}: {len(evaluation_times)}")
-        for name, ds in (("fc", fc), ("an", an), ("mlfc", mlfc)):
-            if ds is None:
-                raise ValueError(f"Missing {name} dataset for {s.exp_dir.name}")
-            missing_times = evaluation_times.difference(ds.indexes["time"])
-            if len(missing_times):
-                raise ValueError(
-                    f"{name} is missing {len(missing_times)} evaluation "
-                    f"timestamps in {s.exp_dir.name}; first: {missing_times[0]}"
-                )
-
-        fc = fc.sel(time=evaluation_times)
-        an = an.sel(time=evaluation_times)
-        mlfc = mlfc.sel(time=evaluation_times)
-
-        mlfc = mlfc.assign_coords(
-            leadtime=s.leadtimes
-        )
-
-        (
-            fc_clim,
-            an_clim,
-            mlfc_clim,
-        ) = calculate_save_and_subset_climatologies(
-            s,
-            leadtime_units=LEADTIME_UNITS,
-            force=RECALCULATE_CLIMATOLOGY,
-            clim_period=CLIM_PERIOD,
-            rolling_window=CLIM_ROLLING_WINDOW,
-            rolling_center=True,
-            rolling_min_periods=1,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_clim_time_range,
-            time_start=None,
-            interpolate=INTERPOLATE,
-            engine="zarr",
-            build_analysis=BUILD_ANALYSIS,
-            coord_rename_fc=None,
-            coord_rename_an=None,
-        )
-
-        if mlfc_clim is not None:
-            mlfc_clim = mlfc_clim.assign_coords(
-                leadtime=s.leadtimes
-            )
-
-        leadtime_dim = fc.earthml.guessed_dims.leadtime
-
-        fc = fc.sel(
-            {leadtime_dim: selected_leadtimes}
-        )
-        an = an.sel(
-            {leadtime_dim: selected_leadtimes}
-        )
-
-        if mlfc is not None:
-            mlfc = mlfc.sel(
-                {leadtime_dim: selected_leadtimes}
-            )
-
-        fc_clim = fc_clim.sel(
-            {leadtime_dim: selected_leadtimes}
-        )
-        an_clim = an_clim.sel(
-            {leadtime_dim: selected_leadtimes}
-        )
-
-        if mlfc_clim is not None:
-            mlfc_clim = mlfc_clim.sel(
-                {leadtime_dim: selected_leadtimes}
-            )
-
-        # ======================================================
-        # Climatological forecast
-        # ======================================================
-
-        fc_clim_da = stack_hour_clim(
-            fc_clim[s.var_fc],
-            CLIM_PERIOD,
-        )
-        an_clim_da = stack_hour_clim(
-            an_clim[s.var_an],
-            CLIM_PERIOD,
-        )
-
-        fc_anom_da = (
-            groupby_period(
-                fc[s.var_fc],
-                an.earthml.guessed_dims.time,
-                CLIM_PERIOD,
-            )
-            - fc_clim_da
-        )
-
-        clim_fc = (
-            groupby_period(
-                fc_anom_da,
-                an.earthml.guessed_dims.time,
-                CLIM_PERIOD,
-            )
-            + an_clim_da
-        ).to_dataset(name=s.var_fc)
-
-        realization_dim = fc.earthml.guessed_dims.realization
-
-        an_clim_for_fc = an_clim
-
-        if (
-            realization_dim is not None
-            and realization_dim in fc.dims
-            and realization_dim not in an_clim_for_fc.dims
-        ):
-            an_clim_for_fc = (
-                an_clim_for_fc.expand_dims(
-                    {
-                        realization_dim:
-                        fc[realization_dim]
-                    }
-                )
-            )
-
-        model_datasets = {
-            "fc": fc,
-            "clim-fc": clim_fc,
-            "mlfc": mlfc,
-        }
-
-        model_climatologies = {
-            "fc": fc_clim,
-            "clim-fc": an_clim_for_fc,
-            "mlfc": mlfc_clim,
-        }
-
-        # ======================================================
-        # Calculate + plot timeseries by spatial subregion
-        # ======================================================
-
-        for location, location_config in LOCATIONS.items():
-            print(f"Spatial subregion: {location}")
-            an_loc = subset_timeseries_region(
-                an,
-                location_config,
-            )
-            an_clim_loc = subset_timeseries_region(
-                an_clim,
-                location_config,
-            )
-
-            metric_ts_by_model: dict[str, xr.Dataset] = {}
-            members_by_model: dict[str, xr.Dataset] = {}
-            metric_models = tuple(dict.fromkeys(
-                [
-                    *(PLOT_MODELS if PLOT_ABSOLUTE_TIMESERIES else ()),
-                    *(
-                        model
-                        for comparison in (MODEL_COMPARISONS if PLOT_IMPROVEMENT_TIMESERIES else ())
-                        for model in comparison
-                    ),
-                ]
-            ))
-
-            for model in metric_models:
-                ds = subset_timeseries_region(
-                    model_datasets[model],
-                    location_config,
-                )
-
-                ds_clim = subset_timeseries_region(
-                    model_climatologies[model],
-                    location_config,
-                )
-
-                if ds is None or ds_clim is None:
-                    continue
-
-                deterministic_metrics = [
-                    m
-                    for m in metrics_to_compute
-                    if is_deterministic(m)
-                ]
-
-                probabilistic_metrics = [
-                    m
-                    for m in metrics_to_compute
-                    if is_probabilistic(m)
-                ]
-
-                metric_ts_det = xr.Dataset()
-                metric_ts_prob = xr.Dataset()
-                if deterministic_metrics:
-                    print(
-                        f"Get {model} deterministic metric timeseries "
-                        f"for {location}"
-                    )
-
-                    metric_ts_det = get_metrics(
-                        an=an_loc,
-                        fc=ds,
-                        var=s.var_fc,
-                        metric_kind="timeseries",
-                        leadtime_agg=LEADTIME_AGG_MODE,
-                        realization_agg=True,
-                        an_clim=an_clim_loc,
-                        fc_clim=ds_clim,
-                        orography_path=OROGRAPHY_PATH,
-                        metrics=deterministic_metrics,
-                        leadtime_windows=s.seasonal_leadtime_windows,
-                        leadtime_agg_coord=leadtime_agg_coord,
-                        clim_period=CLIM_PERIOD,
-                        period_reference=PERIOD_REFERENCE,
-                        period_dim=period_dim,
-                        periods_requested=PERIODS_REQUESTED,
-                        leadtime_unit=LEADTIME_UNITS,
-                        align=False,
-                        fair_correction=False,
-                    )
-
-                if probabilistic_metrics:
-                    print(
-                        f"Get {model} probabilistic metric timeseries "
-                        f"for {location}"
-                    )
-
-                    metric_ts_prob = get_metrics(
-                        an=an_loc,
-                        fc=ds,
-                        var=s.var_fc,
-                        metric_kind="timeseries",
-                        leadtime_agg=LEADTIME_AGG_MODE,
-                        realization_agg=False,
-                        an_clim=an_clim_loc,
-                        fc_clim=ds_clim,
-                        orography_path=OROGRAPHY_PATH,
-                        metrics=probabilistic_metrics,
-                        leadtime_windows=s.seasonal_leadtime_windows,
-                        leadtime_agg_coord=leadtime_agg_coord,
-                        clim_period=CLIM_PERIOD,
-                        period_reference=PERIOD_REFERENCE,
-                        period_dim=period_dim,
-                        periods_requested=PERIODS_REQUESTED,
-                        leadtime_unit=LEADTIME_UNITS,
-                        align=False,
-                        fair_correction=False,
-                    )
-
-                metric_ts_by_model[model] = xr.merge(
-                    [metric_ts_det, metric_ts_prob]
-                )
-
-                # Individual physical member deterministic metrics
-                if (
-                    PLOT_ABSOLUTE_TIMESERIES
-                    and model in PLOT_MODELS
-                    and (PLOT_PHYSICAL_MEMBERS or PLOT_PHYSICAL_SPREAD)
-                    and deterministic_metrics
-                    and realization_dim is not None
-                    and realization_dim in ds.dims
-                ):
-                    print(f"Get {model} physical member metric timeseries for {location}")
-
-                    members_by_model[model] = get_metrics(
-                        an=an_loc,
-                        fc=ds,
-                        var=s.var_fc,
-                        metric_kind="timeseries",
-                        leadtime_agg=LEADTIME_AGG_MODE,
-                        realization_agg=False,
-                        an_clim=an_clim_loc,
-                        fc_clim=ds_clim,
-                        orography_path=OROGRAPHY_PATH,
-                        metrics=deterministic_metrics,
-                        leadtime_windows=s.seasonal_leadtime_windows,
-                        leadtime_agg_coord=leadtime_agg_coord,
-                        clim_period=CLIM_PERIOD,
-                        period_reference=PERIOD_REFERENCE,
-                        period_dim=period_dim,
-                        periods_requested=PERIODS_REQUESTED,
-                        leadtime_unit=LEADTIME_UNITS,
-                        align=False,
-                        fair_correction=False,
-                    )
-
-            available_models = [
-                model
-                for model in PLOT_MODELS
-                if model in metric_ts_by_model
-            ]
-
-            available_metrics = [
-                m
-                for m in METRICS
-                if all(
-                    m in metric_ts_by_model[model]
-                    for model in available_models
-                )
-            ]
-
-            # Construct common labels
-            rolling_label = (
-                f"\nroll {ROLLING_MEAN_WINDOW}"
-                if ROLLING_MEAN_WINDOW is not None
-                else ""
-            )
-            rolling_filename = (
-                f"_roll{ROLLING_MEAN_WINDOW}"
-                if ROLLING_MEAN_WINDOW is not None
-                else ""
-            )
-
-            location_label = f" · {location}" if location_config is not None else ""
-
-            title_suffix = rolling_label + location_label
-
-            if PLOT_ABSOLUTE_TIMESERIES:
-                print(
-                    f"Plotting metrics {available_metrics} "
-                    f"for models {available_models} in {location}"
-                )
-
-            common_plot_kwargs = dict(
-                var=s.var_fc,
-                time_range=valid_time_range,
-                leadtime_dim=leadtime_agg_coord,
-                train_start=s.train_start,
-                train_end=s.train_end,
-                val_end=s.val_end,
-                test_end=s.test_end,
-
-                # Lines
-                physical_spread=PHYSICAL_SPREAD if PLOT_PHYSICAL_SPREAD else None,
-                plot_single_members=PLOT_PHYSICAL_MEMBERS,
-
-                neural_spread=NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
-                neural_spread_alpha=NEURAL_SPREAD_ALPHA,
-                plot_neural_members=PLOT_NEURAL_MEMBERS,
-
-                timeseries_mean_line=TIMESERIES_MEAN_LINE,
-
-                # Extrema and annotation
-                extrema_periods=EXTREMA_PERIODS,
-                extrema_n_min=EXTREMA_N_MIN,
-                extrema_n_max=EXTREMA_N_MAX,
-                extrema_min_ranks=EXTREMA_MIN_RANKS,
-                extrema_max_ranks=EXTREMA_MAX_RANKS,
-                extrema_annotate=EXTREMA_ANNOTATE,
-                extrema_print=EXTREMA_PRINT,
-                annotate_times=ANNOTATE_TIMES,
-
-                # Plot
-                plot_title=PLOT_TITLE,
-                plot_labels=PLOT_LABELS,
-                plot_legend=PLOT_LEGEND,
-                x_label=period_label,
-                title_suffix=title_suffix,
-                title_size=TITLE_SIZE,
-                label_size=LABEL_SIZE,
-                tick_size=TICK_SIZE,
-                figsize=FIGSIZE,
-                dpi=DPI,
-                # Main curves linestyle
-                model_colors=MODEL_COLORS,
-                model_linestyles=MODEL_LINESTYLES,
-                timeseries_linewidth=TIMESERIES_LINEWIDTH,
-                # Physical members linestyle
-                physical_member_alpha=PHYSICAL_MEMBER_ALPHA,
-                physical_member_linewidth=PHYSICAL_MEMBER_LINEWIDTH,
-                physical_member_linestyle=PHYSICAL_MEMBER_LINESTYLE,
-                # Neural members linestyle
-                neural_member_alpha=NEURAL_MEMBER_ALPHA,
-                neural_member_linewidth=NEURAL_MEMBER_LINEWIDTH,
-                neural_member_linestyle=NEURAL_MEMBER_LINESTYLE,
-                # Temporal mean linestyle
-                timeseries_mean_linewidth=TIMESERIES_MEAN_LINEWIDTH,
-                timeseries_mean_linestyle=TIMESERIES_MEAN_LINESTYLE,
-            )
-
-            # ==================================================
-            # Plot FC and MLFC
-            # ==================================================
-
-            if PLOT_ABSOLUTE_TIMESERIES:
-                for m in available_metrics:
-                    das = [
-                        apply_rolling_mean(
-                            metric_ts_by_model[model][m],
-                            window=ROLLING_MEAN_WINDOW,
-                            center=ROLLING_MEAN_CENTER,
-                            min_periods=ROLLING_MEAN_MIN_PERIODS,
-                        )
-                        for model in available_models
-                    ]
-
-                    das_member = [
-                        apply_rolling_mean(
-                            members_by_model[model][m],
-                            window=ROLLING_MEAN_WINDOW,
-                            center=ROLLING_MEAN_CENTER,
-                            min_periods=ROLLING_MEAN_MIN_PERIODS,
-                        )
-                        if model in members_by_model and m in members_by_model[model]
-                        else None
-                        for model in available_models
-                    ]
-
-                    for lead_value in das[0][leadtime_agg_coord].values:
-                        label = safe_label(
-                            lead_label(
-                                das[0],
-                                lead_value,
-                                leadtime_agg_coord,
-                            )
-                        )
-
-                        common_path = (
-                            Path("timeseries")
-                            / "metrics"
-                            / "absolute"
-                            / safe_label(period_dim)
-                            / safe_label("all")
-                            / (
-                                f"time_{safe_label(valid_time_range)}"
-                                f"_loc_{safe_label(location)}"
-                            )
-                            / m
-                            / LEADTIME_AGG_MODE
-                        )
-
-                        filename = (
-                            f"{s.var_fc}_{m}_"
-                            f"{'-'.join(available_models)}"
-                            f"_lead_{label}{rolling_filename}.png"
-                        )
-
-                        out_file = (
-                            OUTPUT_ROOT
-                            / s.output_name
-                            / "plots"
-                            / common_path
-                            / filename
-                        )
-                        if out_file.exists() and not REGENERATE_PLOTS:
-                            continue
-
-                        print(f"Saving timeseries {out_file}")
-
-                        plot_timeseries(
-                            das,
-                            metric=m,
-                            models=available_models,
-                            lead_value=lead_value,
-                            out_file=out_file,
-                            das_member=das_member,
-                            realization_dim=realization_dim or "realization",
-                            ylim=METRIC_LIMITS,
-                            timeseries_zero_line=TIMESERIES_ZERO_LINE and "bias" in m,
-                            **common_plot_kwargs,
-                        )
-
-                        n += 1
-
-            # ==================================================
-            # Plot metric improvements
-            # ==================================================
-
-            if PLOT_IMPROVEMENT_TIMESERIES:
-                for baseline_model, target_model in MODEL_COMPARISONS:
-                    if baseline_model not in metric_ts_by_model:
-                        continue
-                    if target_model not in metric_ts_by_model:
-                        continue
-
-                    baseline_ds = metric_ts_by_model[baseline_model]
-                    target_ds = metric_ts_by_model[target_model]
-
-                    comparison_metrics = [
-                        m
-                        for m in METRICS
-                        if m in baseline_ds and m in target_ds
-                    ]
-
-                    for m in comparison_metrics:
-                        improvements = build_metric_improvements(
-                            baseline_ds,
-                            target_ds,
-                            metric=m,
-                            baseline_model=baseline_model,
-                            target_model=target_model,
-                            improvement_units=IMPROVEMENT_UNITS,
-                        )
-
-                        improved_percentage = None
-
-                        if TIMESERIES_IMPROVED_PERCENTAGE:
-                            indicator = metric_improved_indicator(
-                                baseline_ds[m],
-                                target_ds[m],
-                                m,
-                                reference=(
-                                    baseline_ds[STD_REFERENCE_METRICS[m]]
-                                    if m in STD_REFERENCE_METRICS
-                                    else None
-                                ),
-                            )
-
-                            improved_percentage = (
-                                100 * indicator.mean(dim="time")
-                            )
-
-                            # A single percentage is shown in the plot legend.
-                            # Aggregate memberwise percentages without discarding
-                            # the neural spread of the improvement timeseries.
-                            if "neural_member" in improved_percentage.dims:
-                                improved_percentage = improved_percentage.mean(
-                                    "neural_member", skipna=True
-                                )
-
-                        for comparison_model, comparison_da in improvements.items():
-                            improvement_unit = get_improvement_unit(
-                                comparison_model
-                            )
-                            comparison_da = apply_rolling_mean(
-                                comparison_da,
-                                window=ROLLING_MEAN_WINDOW,
-                                center=ROLLING_MEAN_CENTER,
-                                min_periods=ROLLING_MEAN_MIN_PERIODS,
-                            )
-
-                            for lead_value in comparison_da[leadtime_agg_coord].values:
-                                label = safe_label(
-                                    lead_label(
-                                        comparison_da,
-                                        lead_value,
-                                        leadtime_agg_coord,
-                                    )
-                                )
-
-                                common_path = (
-                                    Path("timeseries")
-                                    / "metrics"
-                                    / "comparisons"
-                                    / safe_label(comparison_model)
-                                    / safe_label(period_dim)
-                                    / safe_label("all")
-                                    / (
-                                        f"time_{safe_label(valid_time_range)}"
-                                        f"_loc_{safe_label(location)}"
-                                    )
-                                    / m
-                                    / LEADTIME_AGG_MODE
-                                )
-
-                                filename = (
-                                    f"{s.var_fc}_{m}_"
-                                    f"{safe_label(comparison_model)}_"
-                                    f"lead_{label}{rolling_filename}.png"
-                                )
-
-                                out_file = (
-                                    OUTPUT_ROOT
-                                    / s.output_name
-                                    / "plots"
-                                    / common_path
-                                    / filename
-                                )
-
-                                if out_file.exists() and not REGENERATE_PLOTS:
-                                    continue
-
-                                print(
-                                    f"Saving improvement timeseries {out_file}"
-                                )
-
-                                plot_timeseries(
-                                    [comparison_da],
-                                    metric=m,
-                                    models=[comparison_model],
-                                    lead_value=lead_value,
-                                    out_file=out_file,
-                                    ylim=METRIC_IMPROVEMENT_LIMITS[improvement_unit],
-                                    timeseries_zero_line=TIMESERIES_ZERO_LINE,
-                                    timeseries_improved_percentage=(
-                                        improved_percentage.sel({
-                                            leadtime_agg_coord: lead_value
-                                        }).compute().item()
-                                        if improved_percentage is not None
-                                        else None
-                                    ),
-                                    improvement_unit=improvement_unit,
-                                    **common_plot_kwargs,
-                                )
-
-                                n += 1
-
-    print(f"Done. Saved {n} plots.")
-
-
-def get_improvement_unit(
-    comparison_model: str,
-) -> Literal["%", "Δ", "normalized"]:
-    if comparison_model.endswith("_percentage"):
-        return "%"
-    if comparison_model.endswith("_difference"):
-        return "Δ"
-    if comparison_model.endswith("_normalized"):
-        return "normalized"
-    raise ValueError(
-        f"Cannot determine improvement unit from {comparison_model!r}."
+def calculate_member_metrics(
+    s: Settings,
+    datasets: MetricDatasets,
+    *,
+    metric_kwargs: dict,
+) -> dict[ModelName, xr.Dataset]:
+    if not PLOT_ABSOLUTE_TIMESERIES or not (
+        PLOT_PHYSICAL_MEMBERS or PLOT_PHYSICAL_SPREAD
+    ):
+        return {}
+
+    deterministic_metrics = [m for m in METRICS if is_deterministic(m)]
+    if not deterministic_metrics:
+        return {}
+
+    eligible_models = {
+        model: ds
+        for model, ds in datasets.models.items()
+        if model in PLOT_MODELS
+        and datasets.realization_dim is not None
+        and datasets.realization_dim in ds.dims
+    }
+
+    if not eligible_models:
+        return {}
+
+    member_datasets = replace(
+        datasets,
+        models=eligible_models,
+        climatologies={
+            model: datasets.climatologies[model]
+            for model in eligible_models
+        },
     )
+
+    return calculate_model_metrics(
+        s,
+        member_datasets,
+        metrics=deterministic_metrics,
+        deterministic_realization_agg=False,
+        include_improvement_metrics=False,
+        **metric_kwargs,
+    )
+
+# ==========================================================
+# Timeseries preparation
+# ==========================================================
+
+def select_period(
+    ds: xr.Dataset,
+    *,
+    period_dim: str,
+    period: str,
+) -> xr.Dataset:
+    if not ds.data_vars:
+        return ds
+
+    if period_dim not in ds.dims:
+        raise ValueError(f"Metric dataset has no period dimension {period_dim!r}.")
+
+    if period not in ds[period_dim].values:
+        return xr.Dataset()
+
+    return ds.sel({period_dim: period}, drop=True)
+
 
 def apply_rolling_mean(
-    da: xr.DataArray | None,
+    da: xr.DataArray,
     *,
-    window: int | None,
-    center: bool,
-    min_periods: int,
-) -> xr.DataArray | None:
-    if da is None or window is None:
+    time_dim: str,
+) -> xr.DataArray:
+    if ROLLING_MEAN_WINDOW is None:
         return da
 
-    time_dim = da.earthml.guessed_dims.time
-    if time_dim is None:
-        raise ValueError("Could not determine time dimension for rolling mean.")
+    if time_dim not in da.dims:
+        raise ValueError(f"Could not find time dimension {time_dim!r}.")
 
     return da.rolling(
-        {time_dim: window},
-        center=center,
-        min_periods=min_periods,
-    ).mean(skipna=True)
+        {time_dim: ROLLING_MEAN_WINDOW},
+        center=ROLLING_MEAN_CENTER,
+        min_periods=ROLLING_MEAN_MIN_PERIODS,
+    ).mean(skipna=True, keep_attrs=True)
 
 
-def subset_timeseries_region(
-    obj: xr.DataArray | xr.Dataset | None,
-    region: dict | None,
-) -> xr.DataArray | xr.Dataset | None:
-    if obj is None or region is None:
-        return obj
+def calculate_improved_percentage(
+    baseline: xr.Dataset,
+    target: xr.Dataset,
+    *,
+    metric: str,
+    time_dim: str,
+) -> xr.DataArray:
+    reference_metric = STD_REFERENCE_METRICS.get(metric)
 
-    lat_dim = obj.earthml.guessed_dims.latitude
-    lon_dim = obj.earthml.guessed_dims.longitude
-    if lat_dim is None or lon_dim is None:
-        raise ValueError("Could not determine latitude/longitude dimensions.")
+    indicator = metric_improved_indicator(
+        baseline[metric],
+        target[metric],
+        metric,
+        reference=baseline[reference_metric] if reference_metric is not None else None,
+    )
 
-    # Normalize longitudes to [-180, 180].
-    if float(obj[lon_dim].max()) > 180:
-        lon = ((obj[lon_dim] + 180) % 360) - 180
-        obj = obj.assign_coords({lon_dim: lon}).sortby(lon_dim)
+    # Preserve the original diagnostic: calculate the fraction of improved
+    # samples before rolling, separately for each neural member.
+    percentage = 100 * indicator.mean(time_dim, skipna=True)
 
-    region_type = region.get("type", "rectangle")
-    if region_type == "rectangle":
-        lat0, lat1 = region["lat_range"]
-        lon0, lon1 = region["lon_range"]
-        lat_ascending = (
-            float(obj[lat_dim].values[0])
-            < float(obj[lat_dim].values[-1])
+    if "neural_member" in percentage.dims:
+        percentage = percentage.mean("neural_member", skipna=True)
+
+    return percentage
+
+
+def select_lead_series(
+    da: xr.DataArray,
+    *,
+    leadtime_dim: str,
+    lead_value: object,
+    time_dim: str,
+) -> xr.DataArray:
+    selected = da.sel({leadtime_dim: [lead_value]})
+    return apply_rolling_mean(selected, time_dim=time_dim)
+
+# ==========================================================
+# Plot metadata and rendering
+# ==========================================================
+
+def get_plot_kwargs(
+    s: Settings,
+    datasets: MetricDatasets,
+    *,
+    period_dim: str,
+    period: str,
+    location: str,
+    location_config: dict | None,
+    leadtime_dim: str,
+) -> dict:
+    rolling_label = (
+        f"\nroll {ROLLING_MEAN_WINDOW}"
+        if ROLLING_MEAN_WINDOW is not None
+        else ""
+    )
+
+    location_label = f" · {location}" if location_config is not None else ""
+    period_label = f" · {period_dim}={period}" if period != "all" else ""
+
+    return {
+        "var": s.var_fc,
+        "time_range": datasets.time_range,
+        "time_dim": datasets.time_dim,
+        "leadtime_dim": leadtime_dim,
+        "realization_dim": datasets.realization_dim or "realization",
+        "train_start": s.train_start,
+        "train_end": s.train_end,
+        "val_end": s.val_end,
+        "test_end": s.test_end,
+
+        # Physical ensemble
+        "physical_spread": PHYSICAL_SPREAD if PLOT_PHYSICAL_SPREAD else None,
+        "plot_single_members": PLOT_PHYSICAL_MEMBERS,
+        "physical_member_alpha": PHYSICAL_MEMBER_ALPHA,
+        "physical_member_linewidth": PHYSICAL_MEMBER_LINEWIDTH,
+        "physical_member_linestyle": PHYSICAL_MEMBER_LINESTYLE,
+
+        # Neural ensemble
+        "neural_spread": NEURAL_SPREAD if PLOT_NEURAL_SPREAD else None,
+        "neural_spread_alpha": NEURAL_SPREAD_ALPHA,
+        "plot_neural_members": PLOT_NEURAL_MEMBERS,
+        "neural_member_alpha": NEURAL_MEMBER_ALPHA,
+        "neural_member_linewidth": NEURAL_MEMBER_LINEWIDTH,
+        "neural_member_linestyle": NEURAL_MEMBER_LINESTYLE,
+
+        # Main curves and temporal means
+        "model_colors": MODEL_COLORS,
+        "model_linestyles": MODEL_LINESTYLES,
+        "timeseries_linewidth": TIMESERIES_LINEWIDTH,
+        "timeseries_mean_line": TIMESERIES_MEAN_LINE,
+        "timeseries_mean_linewidth": TIMESERIES_MEAN_LINEWIDTH,
+        "timeseries_mean_linestyle": TIMESERIES_MEAN_LINESTYLE,
+
+        # Extrema and annotation
+        "extrema_periods": EXTREMA_PERIODS,
+        "extrema_n_min": EXTREMA_N_MIN,
+        "extrema_n_max": EXTREMA_N_MAX,
+        "extrema_min_ranks": EXTREMA_MIN_RANKS,
+        "extrema_max_ranks": EXTREMA_MAX_RANKS,
+        "extrema_annotate": EXTREMA_ANNOTATE,
+        "extrema_print": EXTREMA_PRINT,
+        "annotate_times": ANNOTATE_TIMES,
+
+        # Plot
+        "plot_title": PLOT_TITLE,
+        "plot_labels": PLOT_LABELS,
+        "plot_legend": PLOT_LEGEND,
+        "x_label": period_dim.replace("_", " ").capitalize(),
+        "title_suffix": rolling_label + location_label + period_label,
+        "title_size": TITLE_SIZE,
+        "label_size": LABEL_SIZE,
+        "tick_size": TICK_SIZE,
+        "figsize": FIGSIZE,
+        "dpi": DPI,
+    }
+
+
+def get_output_dir(
+    s: Settings,
+    datasets: MetricDatasets,
+    *,
+    metric: str,
+    period_dim: str,
+    period: str,
+    location: str,
+    comparison_model: str | None = None,
+) -> Path:
+    root = s.plot_dir / "timeseries" / "metrics"
+
+    if comparison_model is None:
+        root = root / "absolute"
+    else:
+        root = root / "comparisons" / safe_label(comparison_model)
+
+    return (
+        root
+        / safe_label(period_dim)
+        / safe_label(period)
+        / f"time_{safe_label(datasets.time_range)}_loc_{safe_label(location)}"
+        / metric
+        / LEADTIME_AGG_MODE
+    )
+
+
+def get_rolling_filename() -> str:
+    if ROLLING_MEAN_WINDOW is None:
+        return ""
+
+    return f"_roll{ROLLING_MEAN_WINDOW}"
+
+# ==========================================================
+# Absolute timeseries
+# ==========================================================
+
+def plot_absolute_timeseries(
+    s: Settings,
+    datasets: MetricDatasets,
+    metrics_by_model: dict[ModelName, xr.Dataset],
+    members_by_model: dict[ModelName, xr.Dataset],
+    *,
+    period_dim: str,
+    period: str,
+    location: str,
+    leadtime_dim: str,
+    plot_kwargs: dict,
+) -> int:
+    saved = 0
+
+    available_models = [
+        model for model in PLOT_MODELS
+        if model in metrics_by_model and metrics_by_model[model].data_vars
+    ]
+
+    if not available_models:
+        return saved
+
+    for metric in METRICS:
+        if not all(metric in metrics_by_model[model] for model in available_models):
+            print(f"Skipping {metric}: unavailable for one or more plot models.")
+            continue
+
+        arrays = [metrics_by_model[model][metric] for model in available_models]
+        if not all(leadtime_dim in da.dims and datasets.time_dim in da.dims for da in arrays):
+            print(f"Skipping {metric}: not a temporal metric with a leadtime dimension.")
+            continue
+
+        # Compare exactly the same leadtimes, without silently taking an intersection.
+        lead_values = arrays[0][leadtime_dim].values
+        for da in arrays[1:]:
+            if not arrays[0][leadtime_dim].equals(da[leadtime_dim]):
+                raise ValueError(f"Leadtimes differ between models for {metric}.")
+
+        output_dir = get_output_dir(
+            s, datasets,
+            metric=metric,
+            period_dim=period_dim,
+            period=period,
+            location=location,
         )
-        if lat_ascending:
-            lat0, lat1 = sorted((lat0, lat1))
-        else:
-            lat0, lat1 = sorted((lat0, lat1), reverse=True)
 
-        obj = obj.sel({lat_dim: slice(lat0, lat1)})
+        for lead_value in lead_values:
+            label = safe_label(lead_label(arrays[0], lead_value, leadtime_dim))
+            filename = (
+                f"{s.var_fc}_{metric}_{'-'.join(available_models)}"
+                f"_lead_{label}{get_rolling_filename()}.png"
+            )
+            out_file = output_dir / filename
 
-        lon0 = ((lon0 + 180) % 360) - 180
-        lon1 = ((lon1 + 180) % 360) - 180
-        if lon0 <= lon1:
-            obj = obj.sel({lon_dim: slice(lon0, lon1)})
-        else:
-            obj = obj.where(
-                (obj[lon_dim] >= lon0) | (obj[lon_dim] <= lon1),
-                drop=True,
+            if out_file.exists() and not REGENERATE_PLOTS:
+                continue
+
+            das = [
+                select_lead_series(
+                    da,
+                    leadtime_dim=leadtime_dim,
+                    lead_value=lead_value,
+                    time_dim=datasets.time_dim,
+                )
+                for da in arrays
+            ]
+
+            das_member = []
+            for model in available_models:
+                member_ds = members_by_model.get(model)
+                if member_ds is None or metric not in member_ds:
+                    das_member.append(None)
+                    continue
+
+                da = select_lead_series(
+                    member_ds[metric],
+                    leadtime_dim=leadtime_dim,
+                    lead_value=lead_value,
+                    time_dim=datasets.time_dim,
+                )
+
+                # Represent physical spread across member metrics averaged over
+                # neural seeds. Keep neural uncertainty in the main metric curves.
+                if "neural_member" in da.dims:
+                    da = da.mean("neural_member", skipna=True, keep_attrs=True)
+
+                das_member.append(da)
+
+            print(f"Saving timeseries {out_file}")
+            plot_metric_timeseries(
+                das,
+                metric=metric,
+                models=available_models,
+                lead_value=lead_value,
+                out_file=out_file,
+                das_member=das_member,
+                ylim=METRIC_LIMITS,
+                timeseries_zero_line=TIMESERIES_ZERO_LINE and "bias" in metric,
+                **plot_kwargs,
+            )
+            saved += 1
+
+    return saved
+
+# ==========================================================
+# Improvement timeseries
+# ==========================================================
+
+def plot_improvement_timeseries(
+    s: Settings,
+    datasets: MetricDatasets,
+    metrics_by_model: dict[ModelName, xr.Dataset],
+    *,
+    period_dim: str,
+    period: str,
+    location: str,
+    leadtime_dim: str,
+    plot_kwargs: dict,
+) -> int:
+    comparisons = calculate_metric_comparisons(
+        metrics_by_model,
+        metrics=METRICS,
+        comparisons=MODEL_COMPARISONS,
+        improvement_units=IMPROVEMENT_UNITS,
+    )
+
+    saved = 0
+
+    for (baseline_model, target_model), comparison_metrics in comparisons.items():
+        baseline = metrics_by_model[baseline_model]
+        target = metrics_by_model[target_model]
+
+        for metric, improvements in comparison_metrics.items():
+            if not improvements:
+                continue
+
+            if datasets.time_dim not in baseline[metric].dims:
+                print(f"Skipping improvement of {metric}: no time dimension.")
+                continue
+
+            improved_percentage = (
+                calculate_improved_percentage(
+                    baseline, target,
+                    metric=metric,
+                    time_dim=datasets.time_dim,
+                )
+                if TIMESERIES_IMPROVED_PERCENTAGE
+                else None
             )
 
-        return obj
+            for comparison_model, comparison_da in improvements.items():
+                improvement_unit = get_improvement_unit_from_model(comparison_model)
 
-    if region_type == "polygon":
-        coordinates = np.asarray(region["coordinates"], dtype=float).copy()
-        coordinates[:, 0] = ((coordinates[:, 0] + 180) % 360) - 180
+                if improvement_unit not in ("%", "Δ", "normalized"):
+                    raise ValueError(f"Invalid improvement model: {comparison_model!r}")
 
-        lon2d, lat2d = np.meshgrid(
-            obj[lon_dim].values,
-            obj[lat_dim].values,
-        )
+                if leadtime_dim not in comparison_da.dims:
+                    raise ValueError(f"Missing leadtime dimension in {comparison_model}.")
 
-        points = np.column_stack([lon2d.ravel(), lat2d.ravel()])
+                output_dir = get_output_dir(
+                    s, datasets,
+                    metric=metric,
+                    period_dim=period_dim,
+                    period=period,
+                    location=location,
+                    comparison_model=comparison_model,
+                )
 
-        polygon = MplPath(coordinates)
+                for lead_value in comparison_da[leadtime_dim].values:
+                    label = safe_label(lead_label(comparison_da, lead_value, leadtime_dim))
+                    filename = (
+                        f"{s.var_fc}_{metric}_{safe_label(comparison_model)}"
+                        f"_lead_{label}{get_rolling_filename()}.png"
+                    )
+                    out_file = output_dir / filename
 
-        mask = polygon.contains_points(points).reshape(lat2d.shape)
-        mask_da = xr.DataArray(
-            mask,
-            coords={
-                lat_dim: obj[lat_dim],
-                lon_dim: obj[lon_dim],
-            },
-            dims=(lat_dim, lon_dim),
-        )
+                    if out_file.exists() and not REGENERATE_PLOTS:
+                        continue
 
-        return obj.where(mask_da)
+                    percentage = None
+                    if improved_percentage is not None:
+                        selected_percentage = improved_percentage.sel({leadtime_dim: lead_value})
+                        percentage = float(selected_percentage.compute().item())
 
-    raise ValueError(
-        f"Unsupported region type {region_type!r}. "
-        "Choose 'rectangle' or 'polygon'."
+                    da = select_lead_series(
+                        comparison_da,
+                        leadtime_dim=leadtime_dim,
+                        lead_value=lead_value,
+                        time_dim=datasets.time_dim,
+                    )
+
+                    print(f"Saving improvement timeseries {out_file}")
+                    plot_metric_timeseries(
+                        da,
+                        metric=metric,
+                        models=[comparison_model],
+                        lead_value=lead_value,
+                        out_file=out_file,
+                        ylim=METRIC_IMPROVEMENT_LIMITS[improvement_unit],
+                        timeseries_zero_line=TIMESERIES_ZERO_LINE,
+                        timeseries_improved_percentage=percentage,
+                        improvement_unit=improvement_unit,
+                        **plot_kwargs,
+                    )
+                    saved += 1
+
+    return saved
+
+# ==========================================================
+# Experiment workflow
+# ==========================================================
+
+def plot_experiment(s: Settings) -> int:
+    required_models = get_required_models(
+        PLOT_MODELS if PLOT_ABSOLUTE_TIMESERIES else (),
+        MODEL_COMPARISONS if PLOT_IMPROVEMENT_TIMESERIES else (),
     )
+
+    if "mlfc" in required_models:
+        missing_paths = missing_corrected_paths(s)
+        if missing_paths:
+            message = (
+                f"Incomplete experiment {s.output_name}: "
+                f"missing {', '.join(path.name for path in missing_paths)}"
+            )
+            if SKIP_INCOMPLETE_EXPERIMENTS:
+                print(f"Skipping {message}")
+                return 0
+            raise FileNotFoundError(message)
+
+    if LEADTIME_AGG_MODE != "single" and not s.seasonal_leadtime_windows:
+        raise ValueError(f"No seasonal leadtime windows for {s.output_name}.")
+
+    datasets = prepare_metric_datasets(
+        s,
+        time_range=TIME_RANGE,
+        clim_time_range=CLIM_TIME_RANGE,
+        inference_period=INFERENCE_PERIOD,
+        leadtimes=LEADTIMES,
+        clim_period=CLIM_PERIOD,
+        clim_rolling_window=CLIM_ROLLING_WINDOW,
+        interpolate=INTERPOLATE,
+        build_analysis=BUILD_ANALYSIS,
+        recalculate_climatology=RECALCULATE_CLIMATOLOGY,
+        models=required_models,
+        align_to_mlfc=True,
+    )
+
+    leadtime_dim = (
+        datasets.leadtime_dim
+        if LEADTIME_AGG_MODE == "single"
+        else "leadtime_seasonal"
+    )
+    period_dim = f"{PERIOD_REFERENCE}_{datasets.clim_period.value}"
+
+    print(
+        f"Generate {LEADTIME_AGG_MODE} metric timeseries for {s.output_name}, "
+        f"time={datasets.time_range}, clim={datasets.clim_time_range}, "
+        f"leadtimes={datasets.leadtimes}"
+    )
+
+    saved = 0
+
+    for location, location_config in LOCATIONS.items():
+        print(f"Spatial subregion: {location}")
+        location_datasets = subset_metric_datasets(datasets, location_config)
+
+        # Calculate one period at a time: concatenating disjoint period time
+        # axes first introduces NaN padding and can distort rolling windows.
+        for period in dict.fromkeys(PERIODS_REQUESTED):
+            metric_kwargs = get_metric_kwargs(
+                period=period,
+                period_dim=period_dim,
+                leadtime_agg_coord=leadtime_dim,
+            )
+
+            metrics_by_model = calculate_model_metrics(
+                s,
+                location_datasets,
+                metrics=METRICS,
+                include_improvement_metrics=PLOT_IMPROVEMENT_TIMESERIES,
+                improvement_units=IMPROVEMENT_UNITS,
+                **metric_kwargs,
+            )
+
+            metrics_by_model = {
+                model: select_period(ds, period_dim=period_dim, period=period)
+                for model, ds in metrics_by_model.items()
+            }
+
+            members_by_model = calculate_member_metrics(
+                s, location_datasets,
+                metric_kwargs=metric_kwargs,
+            )
+            members_by_model = {
+                model: select_period(ds, period_dim=period_dim, period=period)
+                for model, ds in members_by_model.items()
+            }
+
+            if not any(ds.data_vars for ds in metrics_by_model.values()):
+                print(f"WARNING: no metrics for {location}, {period_dim}={period}")
+                continue
+
+            plot_kwargs = get_plot_kwargs(
+                s, location_datasets,
+                period_dim=period_dim,
+                period=period,
+                location=location,
+                location_config=location_config,
+                leadtime_dim=leadtime_dim,
+            )
+
+            if PLOT_ABSOLUTE_TIMESERIES:
+                saved += plot_absolute_timeseries(
+                    s, location_datasets,
+                    metrics_by_model,
+                    members_by_model,
+                    period_dim=period_dim,
+                    period=period,
+                    location=location,
+                    leadtime_dim=leadtime_dim,
+                    plot_kwargs=plot_kwargs,
+                )
+
+            if PLOT_IMPROVEMENT_TIMESERIES:
+                saved += plot_improvement_timeseries(
+                    s, location_datasets,
+                    metrics_by_model,
+                    period_dim=period_dim,
+                    period=period,
+                    location=location,
+                    leadtime_dim=leadtime_dim,
+                    plot_kwargs=plot_kwargs,
+                )
+
+    return saved
+
+# ==========================================================
+# Main
+# ==========================================================
+
+def main() -> None:
+    validate_plot_configuration()
+    root, settings = get_selection()
+    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    saved = 0
+    for s in settings:
+        saved += plot_experiment(s)
+
+    print(f"Done. Saved {saved} plots.")
 
 
 if __name__ == "__main__":
