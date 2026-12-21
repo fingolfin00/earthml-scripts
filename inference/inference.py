@@ -14,6 +14,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import gc
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -131,8 +132,8 @@ TIME_RANGE: tuple[str, str] | Literal[
 
 CUSTOM_INFERENCE = InferenceSettings(
     weights="best",
-    force_inference=True,
-    save_normalized_fields=True,
+    force_inference=False,
+    save_normalized_fields=False,
     torch_workers=MACHINE.torch_workers,
     deterministic=False,
     cudnn_benchmark=False,
@@ -928,16 +929,45 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
     combined_output = output_dir / "test_corrected.zarr"
     combined_normalized_output = output_dir / "test_normalized.zarr"
 
+    # ------------------------------------------------------
+    # Determine required operations
+    # ------------------------------------------------------
+
     required_outputs = [combined_output]
+
     if options.save_normalized_fields:
         required_outputs.append(combined_normalized_output)
 
-    if all(path.exists() for path in required_outputs) and not options.force_inference:
+    predictions_required = (
+        options.force_inference
+        or not all(path.exists() for path in required_outputs)
+    )
+
+    feature_maps_required = SAVE_FEATURE_MAPS and bool(
+        FEATURE_MAP_TIMES
+        or FEATURE_MAP_BEST_N
+        or FEATURE_MAP_WORST_N
+    )
+
+    kernels_required = SAVE_KERNEL_WEIGHTS
+
+    if not any((
+        predictions_required,
+        feature_maps_required,
+        kernels_required,
+    )):
         logger.print(
             f"Skipping {s.output_name}: "
-            f"{combined_output} already exists."
+            "all requested outputs already exist."
         )
         return
+
+    logger.info(
+        "Required operations | predictions=%s | feature_maps=%s | kernels=%s",
+        predictions_required,
+        feature_maps_required,
+        kernels_required,
+    )
 
     prediction_paths: list[tuple[int | float, Path]] = []
     normalized_paths: list[tuple[int | float, Path]] = []
@@ -1000,7 +1030,10 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
             materialize=False,
             separate_training_by_init_period=None,
             defer_dataset_creation=False,
-            compute_climatologies=options.save_normalized_fields,
+            compute_climatologies=(
+                options.save_normalized_fields
+                or feature_maps_required
+            ),
         )
 
         train_dataset = datasets["train"]
@@ -1067,14 +1100,14 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
             model = model.to(memory_format=torch.channels_last)
 
         # Save learned convolutional kernels once, not once per sample
-        if SAVE_KERNEL_WEIGHTS:
+        if kernels_required:
             save_convolution_kernels(
                 model,
                 output_dir / "feature_maps" / f"leadtime_{leadtime}" / "kernels.pt",
             )
 
-        # Save selected feature maps, using manual and/or automatically ranked times.
-        if SAVE_FEATURE_MAPS:
+        # Save selected feature maps, using manual and/or automatically ranked times
+        if feature_maps_required:
             feature_output_dir = (
                 output_dir
                 / "feature_maps"
@@ -1115,71 +1148,86 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
                     an_clim=datasets["y_clim"],
                 )
 
-        dataloader = DataLoader(
-            test_dataset,
-            batch_size=1,
-            # batch_size=s.batch_size,
-            num_workers=options.torch_workers,
-            shuffle=False,
-            pin_memory=(accelerator == "gpu"),
-            persistent_workers=False,
-        )
+        # ------------------------------------------------------
+        # Generate predictions
+        # ------------------------------------------------------
 
-        trainer = L.Trainer(
-            accelerator=accelerator,
-            devices=1,
-            precision=s.trainer_precision,
-            deterministic=options.deterministic,
-            benchmark=(
-                options.cudnn_benchmark
-                and not options.deterministic
-            ),
-            logger=False,
-            enable_checkpointing=False,
-            enable_progress_bar=interactive_logging(),
-        )
+        if predictions_required:
+            dataloader = DataLoader(
+                test_dataset,
+                batch_size=1,
+                num_workers=options.torch_workers,
+                shuffle=False,
+                pin_memory=(accelerator == "gpu"),
+                persistent_workers=False,
+            )
 
-        lead_output = (
-            output_dir
-            / f"test_corrected_{leadtime}_{s.leadtime_unit}.zarr"
-        )
+            trainer = L.Trainer(
+                accelerator=accelerator,
+                devices=1,
+                precision=s.trainer_precision,
+                deterministic=options.deterministic,
+                benchmark=(
+                    options.cudnn_benchmark
+                    and not options.deterministic
+                ),
+                logger=False,
+                enable_checkpointing=False,
+                enable_progress_bar=interactive_logging(),
+            )
 
-        normalized_lead_output = normalized_prediction_store(lead_output)
+            lead_output = (
+                output_dir
+                / f"test_corrected_{leadtime}_{s.leadtime_unit}.zarr"
+            )
 
-        if options.force_inference:
-            import shutil
-            for path in (lead_output, normalized_lead_output):
-                if path.exists():
-                    shutil.rmtree(path)
+            normalized_lead_output = normalized_prediction_store(
+                lead_output
+            )
 
-        test_predictions(
-            test_trainer=trainer,
-            s=s,
-            model=model,
-            dataset=test_dataset,
-            normalize_input=normalize_input,
-            normalize_target=normalize_target,
-            dataloader=dataloader,
-            preds_store=lead_output,
-            fc_clim=datasets["x_clim"],
-            an_clim=datasets["y_clim"],
-            save_normalized=options.save_normalized_fields,
-            log_monthly=options.log_monthly,
-            latitudes=latitudes,
-        )
+            if options.force_inference:
+                for path in (
+                    lead_output,
+                    normalized_lead_output,
+                ):
+                    if path.exists():
+                        shutil.rmtree(path)
 
-        prediction_paths.append(
-            (leadtime, lead_output)
-        )
+            test_predictions(
+                test_trainer=trainer,
+                s=s,
+                model=model,
+                dataset=test_dataset,
+                normalize_input=normalize_input,
+                normalize_target=normalize_target,
+                dataloader=dataloader,
+                preds_store=lead_output,
+                fc_clim=datasets["x_clim"],
+                an_clim=datasets["y_clim"],
+                save_normalized=options.save_normalized_fields,
+                log_monthly=options.log_monthly,
+                latitudes=latitudes,
+            )
 
-        if options.save_normalized_fields:
-            if not normalized_lead_output.exists():
-                raise FileNotFoundError(
-                    f"Normalized inference output missing: {normalized_lead_output}"
+            prediction_paths.append(
+                (leadtime, lead_output)
+            )
+
+            if options.save_normalized_fields:
+                if not normalized_lead_output.exists():
+                    raise FileNotFoundError(
+                        "Normalized inference output missing: "
+                        f"{normalized_lead_output}"
+                    )
+
+                normalized_paths.append(
+                    (leadtime, normalized_lead_output)
                 )
-            normalized_paths.append((leadtime, normalized_lead_output))
 
-        trainer.strategy.teardown()
+            trainer.strategy.teardown()
+
+            del trainer
+            del dataloader
 
         for ds in (
             orography_ds,
@@ -1197,9 +1245,7 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
                 except Exception:
                     pass
 
-        del trainer
         del model
-        del dataloader
         del train_dataset
         del test_dataset
         del normalize_input
@@ -1217,24 +1263,34 @@ def infer_setting(s: Settings, *, options: InferenceSettings = CUSTOM_INFERENCE)
         ):
             torch.mps.empty_cache()
 
-    if combined_output.exists() and options.force_inference:
-        import shutil
-        shutil.rmtree(combined_output)
+    # ------------------------------------------------------
+    # Consolidate predictions
+    # ------------------------------------------------------
 
-    combine_predictions(
-        prediction_paths,
-        combined_output,
-    )
-
-    if options.save_normalized_fields:
-        if combined_normalized_output.exists() and options.force_inference:
+    if predictions_required:
+        if combined_output.exists() and options.force_inference:
             import shutil
-            shutil.rmtree(combined_normalized_output)
+
+            shutil.rmtree(combined_output)
 
         combine_predictions(
-            normalized_paths,
-            combined_normalized_output,
+            prediction_paths,
+            combined_output,
         )
+
+        if options.save_normalized_fields:
+            if (
+                combined_normalized_output.exists()
+                and options.force_inference
+            ):
+                import shutil
+
+                shutil.rmtree(combined_normalized_output)
+
+            combine_predictions(
+                normalized_paths,
+                combined_normalized_output,
+            )
 
 # =============================================================================
 # Main
