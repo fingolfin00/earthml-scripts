@@ -1,100 +1,58 @@
+import math
+import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
-import math, re
+from selection import (
+    OROGRAPHY_PATH,
+    configure_matplotlib,
+    get_selection,
+)
 
-import numpy as np
-import pandas as pd
-import xarray as xr
-
-import torch
-import torch.nn.functional as F
+configure_matplotlib()
 
 import matplotlib.pyplot as plt
-from scipy.stats import spearmanr
-
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
+import xarray as xr
 from earthml import (
-    get_experiment_configs, get_and_subset_datasets, ClimPeriod, LeadtimeUnit,
+    ClimPeriod,
+    Settings,
+    select_time_range,
 )
 from earthml.metrics import (
-    is_deterministic, is_probabilistic, get_metrics,
-    build_metric_improvements, calculate_save_and_subset_climatologies,
-    STD_REFERENCE_METRICS,
+    ImprovementUnit,
+    PeriodReference,
+    build_metric_improvements,
+    get_metrics,
+    get_required_improvement_metrics,
+    is_deterministic,
+    is_probabilistic,
+)
+from scipy.stats import spearmanr
+
+from metrics import (
+    TimeRange,
+    calculate_model_metrics,
+    prepare_metric_datasets,
 )
 
-# =============================================================================
-# Configuration
-# =============================================================================
+# ==========================================================
+# Data selection
+# ==========================================================
 
-# Seasonal
-EXP_NAME = "experiments"
-# EXP_NAME = "experiment_new"
+LEADTIME: int | float = 6
 
-# Weather
-# EXP_NAME = "weather_atmo"
-# EXP_NAME = "weather_atmo_architecture"
-# EXP_NAME = "weather_atmo_ablation_fixed_val"
-# EXP_NAME = "weather_atmo_short_zero_vs_replicate_padding"
-
-EXPERIMENTS_ROOT = Path(
-    f"/Users/jacopodallaglio/ML/training/seasonal/{EXP_NAME}"
-    # f"/work/cmcc/jd19424/ML/MLBC/experiments/{EXP_NAME}"
-)
-
-REGENERATE_PLOTS = True
-
-VARIABLES = [
-    # Atmosphere
-    # "mslp",
-    "t2m",
-    # "d2m",
-    # "u10",
-    # "v10",
-    # "sst",
-    # "tprate",
-    # "tcc",
-
-    # Ocean
-    # "mlotst",
-    # "ssh",
-    # "sss",
-    # "t20d",
-]
-
-REGIONS = [
-    "ConUS",
-    # "Europe",
-    # "Pacific",
-    # "World",
-    # None,
-]
-
-FILTERS = dict(
-    net_name="SmaAt_UNet",
-    target_mode="residual",
-    # loss_name="GeoMaskedMSELoss",
-    # train_subsamples=264,
-    # normalization_input_mean="channel",
-    # normalization_input_std="channel",
-    # normalization_target_mean=0,
-    # normalization_target_std="channel",
-    # extra_suffix_folder="depth5_baseC64RR16_KS5_smaaunet",
-    # extra_suffix_folder="baseC64RR8_smaaunet",
-)
-
-LEADTIME = "6"
-# LEADTIME = "72"
-
-# Must match TIME_RANGE used by inference.py for this experiment
-TIME_RANGE: tuple[str, str] | Literal[
-    "train", "val", "test", "train_val", "full"
-] = "test"
-# TIME_RANGE = ("2025-02-01T00:00:00", "2025-03-31T00:00:00")
+TIME_RANGE: TimeRange = "test"
 
 # -----------------------------------------------------------------------------
 # Switches
 # -----------------------------------------------------------------------------
 
+REGENERATE_PLOTS = True
 ANALYZE_FEATURE_MAPS = False            # Spatial channel RMS/STD + individual channels
 ANALYZE_CBAM = False                    # Spatial/channel gates and pre/post-CBAM features
 ANALYZE_LAYER_STATISTICS = False        # Layer-level summaries and profiles
@@ -165,17 +123,15 @@ SCATTER_Y_TARGETS = (
     # "improvement:scc:Δ",
 )
 
-METRIC_PERIOD_REFERENCE: Literal["init", "valid"] = "init"
+METRIC_PERIOD_REFERENCE: PeriodReference = "init"
 METRIC_CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
-METRIC_CLIM_TIME_RANGE: Literal["train", "val", "test", "train_val", "full"] = "train_val"
-METRIC_INTERPOLATE_ANALYSIS = False
-METRIC_OROGRAPHY_PATH: Path | None = Path(
-    "/work/cmcc/jd19424/ML/MLBC/data/orography/era5_orography.zarr"
-)
-# Set True for metrics requiring reference climatologies (e.g., anomaly skill).
+METRIC_CLIM_TIME_RANGE: TimeRange = "train_val"
+
+METRIC_INTERPOLATE_ANALYSIS: bool | None = None
+METRIC_OROGRAPHY_PATH: Path | None = OROGRAPHY_PATH
+
 METRIC_LOAD_CLIMATOLOGIES = False
 METRIC_RECALCULATE_CLIMATOLOGY = False
-# Select inference outputs saved at inference/<period>/test_corrected.zarr.
 METRIC_INFERENCE_OUTPUT = True
 
 ACTIVATION_ZERO_THRESHOLD = 1e-6
@@ -201,7 +157,7 @@ ANALYSIS_SAMPLE_WITHIN_INIT: int | None = 0
 # Comparison
 # -----------------------------------------------------------------------------
 
-SAMPLE_SELECTION: Literal["manual", "ranked"] = "manual"
+SAMPLE_SELECTION: Literal["manual", "ranked"] = "ranked"
 # "manual": SAMPLE_A and SAMPLE_B below
 # "ranked": choose samples from inference's performance ranking CSV
 
@@ -225,6 +181,9 @@ SPATIAL_DIFFERENCE_LAYERS = [
     "decoder_3",
     "output",
 ]
+
+DISCRIMINATIVE_LAYERS: list[str] | None = None
+DISCRIMINATIVE_TOP_N = 5
 
 # -----------------------------------------------------------------------------
 # Participation channels (saved samples only)
@@ -421,7 +380,6 @@ def feature_difference_rms(
             dim=0,
         )
     )
-
 
 # =============================================================================
 # Geographic plotting utilities
@@ -1561,29 +1519,15 @@ def plot_attention_comparison(
         )
 
 
-def resolve_inference_range(s) -> tuple[str, str]:
-    """Match the date strings and output-directory naming from inference.py."""
-    ranges = {
-        "train": (s.train_start, s.train_end),
-        "val": (s.val_start, s.val_end),
-        "test": (s.test_start, s.test_end),
-        "train_val": (s.train_start, s.val_end),
-        "full": (s.train_start, s.test_end),
-    }
+def resolve_inference_range(
+    s: Settings,
+) -> tuple[str, str]:
+    """Resolve the time range used by custom inference."""
 
-    if isinstance(TIME_RANGE, tuple):
-        if len(TIME_RANGE) != 2:
-            raise ValueError("TIME_RANGE tuple must contain start and end")
-        return TIME_RANGE
-
-    if TIME_RANGE not in ranges:
-        raise ValueError(f"Invalid TIME_RANGE: {TIME_RANGE!r}")
-
-    start, end = ranges[TIME_RANGE]
-    if start is None or end is None:
-        raise ValueError(f"Missing saved dates for TIME_RANGE={TIME_RANGE!r}")
-
-    return str(start), str(end)
+    return select_time_range(
+        s,
+        TIME_RANGE,
+    )
 
 
 def choose_ranked_sample(
@@ -1624,21 +1568,12 @@ def choose_ranked_sample(
     return {label: str(pd.Timestamp(row["init_time"]))}
 
 
-def run_sample_comparison() -> None:
-    # Comparison mode, the main workflow is single-sample
+def run_sample_comparison(
+    settings: Sequence[Settings],
+) -> None:
+    """Compare selected feature-map samples."""
+
     global SAMPLE_A, SAMPLE_B
-
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        var_fc=VARIABLES,
-        region_name=REGIONS,
-        **FILTERS,
-    )
-
-    print(f"Found {len(settings)} matching experiment(s).")
-
-    if not settings:
-        raise RuntimeError("No matching experiments found.")
 
     manual_sample_a = SAMPLE_A.copy()
     manual_sample_b = SAMPLE_B.copy()
@@ -1697,11 +1632,6 @@ def run_sample_comparison() -> None:
                 "WARNING: sample files lack longitudes: showing grid indices. "
                 "Re-extract feature maps with the updated inference script for lon/lat axes."
             )
-
-        plot_kernel_weights(
-            feature_root_dir / "kernels.pt",
-            out_dir / "learned_kernels",
-        )
 
         plot_attention_comparison(
             sample_a, sample_b,
@@ -1932,21 +1862,30 @@ def run_sample_comparison() -> None:
         # Most different channels
         # ----------------------------------------------------------
 
-        for layer in [
-            "encoder_cbam_2",
-            "encoder_raw_4",
-            "encoder_cbam_4",
-            "decoder_3",
-        ]:
+        available_layers = [
+            layer
+            for layer in sample_a["features"]
+            if layer in sample_b["features"]
+        ]
+
+        selected_layers = (
+            available_layers
+            if DISCRIMINATIVE_LAYERS is None
+            else [
+                layer
+                for layer in DISCRIMINATIVE_LAYERS
+                if layer in available_layers
+            ]
+        )
+
+        for layer in selected_layers:
             channels = most_discriminative_channels(
                 sample_a["features"][layer],
                 sample_b["features"][layer],
-                n=5,
+                n=DISCRIMINATIVE_TOP_N,
             )
 
-            print(
-                f"\n{layer}:"
-            )
+            print(f"\n{layer}:")
 
             for channel, correlation in channels:
                 print(
@@ -1957,17 +1896,9 @@ def run_sample_comparison() -> None:
         plot_discriminative_channels(
             sample_a,
             sample_b,
-            layers=[
-                "encoder_cbam_2",
-                "encoder_raw_4",
-                "encoder_cbam_4",
-                "decoder_3",
-            ],
-            output_dir=(
-                out_dir
-                / "discriminative_channels"
-            ),
-            n_channels=5,
+            layers=selected_layers,
+            output_dir=out_dir / "discriminative_channels",
+            n_channels=DISCRIMINATIVE_TOP_N,
         )
 
 
@@ -3063,212 +2994,217 @@ def _resolve_metric_clim_range(s) -> tuple[str, str]:
 
 
 def calculate_library_metric_table(
-    s, inference_start: str, inference_end: str,
-    init_times: list[str],
+    s: Settings,
+    inference_start: str,
+    inference_end: str,
+    init_times: Sequence[str],
 ) -> pd.DataFrame:
-    """Use the same metric functions as plot_metric_timeseries.py.
+    """Calculate physical-space metrics at saved feature initializations."""
 
-    Only the saved sample initialization timestamps are requested. The scatter
-    metric is computed in physical space, not reconstructed normalized space.
-    """
-    if not ANALYZE_LIBRARY_METRICS or not init_times or not (ANALYZE_SPATIAL_SUMMARY_SCATTERS or ANALYZE_CHANNEL_PARTICIPATION):
+    if (
+        not ANALYZE_LIBRARY_METRICS
+        or not init_times
+        or not (
+            ANALYZE_SPATIAL_SUMMARY_SCATTERS
+            or ANALYZE_CHANNEL_PARTICIPATION
+        )
+    ):
         return pd.DataFrame()
+
     if not SCATTER_Y_TARGETS:
-        raise ValueError("Configure at least one SCATTER_Y_TARGETS entry")
+        raise ValueError(
+            "Configure at least one SCATTER_Y_TARGETS entry."
+        )
 
     _scatter_metric_columns(SCATTER_Y_TARGETS)
 
-    # "correction:predicted_rms"
+    # ------------------------------------------------------
+    # Metric selection
+    # ------------------------------------------------------
+
     requested_metrics = list(dict.fromkeys(
-        spec.split(":")[1] for spec in SCATTER_Y_TARGETS
+        spec.split(":")[1]
+        for spec in SCATTER_Y_TARGETS
         if not spec.startswith("correction:")
     ))
 
-    # Normalized improvement can require additional reference metrics
-    extra_metrics = [
-        STD_REFERENCE_METRICS[m] for m in requested_metrics
-        if m in STD_REFERENCE_METRICS and any(spec == f"improvement:{m}:normalized" for spec in SCATTER_Y_TARGETS)
-    ]
+    improvement_units: dict[str, tuple[ImprovementUnit, ...]] = {}
 
-    metrics = list(dict.fromkeys(requested_metrics + extra_metrics))
-    deterministic = [m for m in metrics if is_deterministic(m)]
-    probabilistic = [m for m in metrics if is_probabilistic(m)]
-
-    unsupported = [m for m in metrics if m not in deterministic and m not in probabilistic]
-    if unsupported:
-        raise ValueError(f"Unsupported EarthML metric(s): {unsupported}")
-
-    result = pd.DataFrame({"init_time": pd.to_datetime(init_times)}).drop_duplicates().sort_values("init_time")
-    range_start, range_end = resolve_inference_range(s)
-
-    mlfc_path = (
-        s.exp_dir
-        / "inference"
-        / f"{inference_start}_{inference_end}"
-        / "test_corrected.zarr"
-    ) if METRIC_INFERENCE_OUTPUT else None
-
-    if mlfc_path is not None and not mlfc_path.exists():
-        raise FileNotFoundError(
-            f"Missing physical corrected forecast: {mlfc_path}. "
-            "Set METRIC_INFERENCE_OUTPUT=False to use experiment's standard MLFC."
-        )
-
-    lat_lon = list(s.region.values()) if s.region is not None else [None, None]
-
-    fc, an, mlfc = get_and_subset_datasets(
-        s,
-        leadtime_units=LeadtimeUnit(s.leadtime_unit),
-        lat_range=lat_lon[0],
-        lon_range=lat_lon[1],
-        time_range=(range_start, range_end),
-        interpolate=METRIC_INTERPOLATE_ANALYSIS,
-        mlfc_path=mlfc_path,
-    )
-
-    if mlfc is None:
-        raise ValueError("MLFC dataset not available for metric evaluation")
-
-    # Select leadtime and timestamps explicitly
-    requested_lead = int(LEADTIME)
-    lead_dim = fc.earthml.guessed_dims.leadtime
-    if lead_dim is None:
-        raise ValueError("Could not determine leadtime coordinate")
-
-    frames = {}
-    times = pd.DatetimeIndex(result["init_time"])
-
-    for model, ds in (("fc", fc), ("an", an), ("mlfc", mlfc)):
-        if lead_dim in ds.dims or lead_dim in ds.coords:
-            ds = ds.sel({lead_dim: [requested_lead]})
-
-        time_dim = ds.earthml.guessed_dims.time or "time"
-        available = pd.DatetimeIndex(ds[time_dim].values)
-        missing = times.difference(available)
-
-        if len(missing):
-            raise ValueError(
-                f"{model}: missing {len(missing)} saved feature "
-                f"initializations, first={missing[0]}"
-            )
-
-        frames[model] = ds.sel({time_dim: times})
-
-    clim = {"fc": None, "mlfc": None, "an": None}
-    if METRIC_LOAD_CLIMATOLOGIES:
-        clim_fc, clim_an, clim_mlfc = calculate_save_and_subset_climatologies(
-            s,
-            leadtime_units=LeadtimeUnit(s.leadtime_unit),
-            force=METRIC_RECALCULATE_CLIMATOLOGY,
-            clim_period=METRIC_CLIM_PERIOD,
-            rolling_window=None,
-            rolling_center=True,
-            rolling_min_periods=1,
-            lat_range=lat_lon[0],
-            lon_range=lat_lon[1],
-            time_range=_resolve_metric_clim_range(s),
-            time_start=None,
-            interpolate=METRIC_INTERPOLATE_ANALYSIS,
-            engine="zarr",
-            build_analysis=True,
-            coord_rename_fc=None,
-            coord_rename_an=None,
-        )
-
-        clim = {"fc": clim_fc, "an": clim_an, "mlfc": clim_mlfc}
-        for model in ("fc", "an", "mlfc"):
-            if clim[model] is not None:
-                dim = clim[model].earthml.guessed_dims.leadtime
-                if dim is not None:
-                    clim[model] = clim[model].sel({dim: [requested_lead]})
-
-    period_dim = f"{METRIC_PERIOD_REFERENCE}_{METRIC_CLIM_PERIOD.value}"
-    by_model = {}
-    for model in ("fc", "mlfc"):
-        pieces = []
-        for selected, realization_agg in ((deterministic, True), (probabilistic, False)):
-            if not selected:
-                continue
-
-            pieces.append(get_metrics(
-                an=frames["an"],
-                fc=frames[model],
-                var=s.var_fc,
-                metric_kind="timeseries",
-                leadtime_agg="single",
-                realization_agg=realization_agg,
-                an_clim=clim["an"],
-                fc_clim=clim[model],
-                orography_path=METRIC_OROGRAPHY_PATH,
-                metrics=selected,
-                leadtime_windows=s.seasonal_leadtime_windows,
-                leadtime_agg_coord="leadtime",
-                clim_period=METRIC_CLIM_PERIOD,
-                period_reference=METRIC_PERIOD_REFERENCE,
-                period_dim=period_dim,
-                periods_requested=["all"],
-                leadtime_unit=s.leadtime_unit,
-                align=False,
-                fair_correction=False,
-            ))
-
-        by_model[model] = xr.merge(pieces)
-
-        for metric in requested_metrics:
-            col = f"{model}_{metric}"
-            result = result.merge(
-                _metric_time_series(by_model[model][metric], col),
-                on="init_time",
-                how="left",
-                validate="one_to_one",
-            )
-
-    # Predicted correction magnitude: RMS(MLFC - FC) in physical units
-    if "correction:predicted_rms" in SCATTER_Y_TARGETS:
-        fc_reference = frames["fc"][[s.var_fc]].rename({s.var_fc: s.var_an})
-        realization_dim = fc_reference.earthml.guessed_dims.realization
-
-        if realization_dim is not None and realization_dim in fc_reference.dims:
-            fc_reference = fc_reference.mean(realization_dim, skipna=True)
-
-        correction_metrics = get_metrics(
-            an=fc_reference,
-            fc=frames["mlfc"],
-            var=s.var_fc,
-            metric_kind="timeseries",
-            leadtime_agg="single",
-            realization_agg=True,
-            an_clim=None,
-            fc_clim=None,
-            orography_path=METRIC_OROGRAPHY_PATH,
-            metrics=["rmse"],
-            leadtime_windows=s.seasonal_leadtime_windows,
-            leadtime_agg_coord="leadtime",
-            clim_period=METRIC_CLIM_PERIOD,
-            period_reference=METRIC_PERIOD_REFERENCE,
-            period_dim=period_dim,
-            periods_requested=["all"],
-            leadtime_unit=s.leadtime_unit,
-            align=False,
-            fair_correction=False,
-        )
-
-        result = result.merge(
-            _metric_time_series(correction_metrics["rmse"], "correction_predicted_rms"),
-            on="init_time",
-            how="left",
-            validate="one_to_one",
-        )
+    required_metrics = list(requested_metrics)
 
     for metric in requested_metrics:
         units = tuple(dict.fromkeys(
-            spec.split(":")[2] for spec in SCATTER_Y_TARGETS
+            spec.split(":")[2]
+            for spec in SCATTER_Y_TARGETS
             if spec.startswith(f"improvement:{metric}:")
         ))
 
         if not units:
             continue
 
+        improvement_units[metric] = units
+
+        required_metrics.extend(
+            get_required_improvement_metrics(
+                [metric],
+                improvement_units=units,
+            )
+        )
+
+    required_metrics = list(dict.fromkeys(required_metrics))
+
+    unsupported = [
+        metric
+        for metric in required_metrics
+        if not (
+            is_deterministic(metric)
+            or is_probabilistic(metric)
+        )
+    ]
+
+    if unsupported:
+        raise ValueError(
+            f"Unsupported EarthML metrics: {unsupported}"
+        )
+
+    # ------------------------------------------------------
+    # Evaluation timestamps
+    # ------------------------------------------------------
+
+    times = pd.DatetimeIndex(
+        pd.to_datetime(init_times)
+    ).unique().sort_values()
+
+    result = pd.DataFrame({
+        "init_time": times,
+    })
+
+    inference_range = (
+        inference_start,
+        inference_end,
+    )
+
+    # ------------------------------------------------------
+    # Prepare physical datasets
+    # ------------------------------------------------------
+
+    datasets = prepare_metric_datasets(
+        s,
+        time_range=inference_range,
+        clim_time_range=METRIC_CLIM_TIME_RANGE,
+        inference_period=(
+            inference_range
+            if METRIC_INFERENCE_OUTPUT
+            else None
+        ),
+        leadtimes=[LEADTIME],
+        clim_period=METRIC_CLIM_PERIOD,
+        interpolate=METRIC_INTERPOLATE_ANALYSIS,
+        recalculate_climatology=METRIC_RECALCULATE_CLIMATOLOGY,
+        load_climatologies=METRIC_LOAD_CLIMATOLOGIES,
+        models=("fc", "mlfc"),
+        evaluation_times=times,
+    )
+
+    period_dim = (
+        f"{METRIC_PERIOD_REFERENCE}_"
+        f"{METRIC_CLIM_PERIOD.value}"
+    )
+
+    # ------------------------------------------------------
+    # Forecast and corrected forecast metrics
+    # ------------------------------------------------------
+
+    by_model = calculate_model_metrics(
+        s,
+        datasets,
+        metrics=required_metrics,
+        metric_kind="timeseries",
+        leadtime_agg="single",
+        leadtime_agg_coord="leadtime",
+        period_reference=METRIC_PERIOD_REFERENCE,
+        period_dim=period_dim,
+        periods_requested=["all"],
+        orography_path=METRIC_OROGRAPHY_PATH,
+        deterministic_realization_agg=True,
+        include_improvement_metrics=False,
+        align=False,
+        fair_correction=False,
+    )
+
+    for model, metrics_ds in by_model.items():
+        for metric in requested_metrics:
+            result = result.merge(
+                _metric_time_series(
+                    metrics_ds[metric],
+                    f"{model}_{metric}",
+                ),
+                on="init_time",
+                how="left",
+                validate="one_to_one",
+            )
+
+    # ------------------------------------------------------
+    # Predicted correction magnitude
+    # ------------------------------------------------------
+
+    if "correction:predicted_rms" in SCATTER_Y_TARGETS:
+        fc_reference = datasets.models["fc"][[s.var_fc]]
+
+        realization_dim = (
+            fc_reference.earthml.guessed_dims.realization
+        )
+
+        if (
+            realization_dim is not None
+            and realization_dim in fc_reference.dims
+        ):
+            fc_reference = fc_reference.mean(
+                realization_dim,
+                skipna=True,
+            )
+
+        correction_metrics = get_metrics(
+            an=fc_reference,
+            fc=datasets.models["mlfc"],
+            var=s.var_fc,
+            metric_kind="timeseries",
+            leadtime_agg="single",
+            realization_agg=True,
+            orography_path=METRIC_OROGRAPHY_PATH,
+            metrics=["rmse"],
+            leadtime_windows=s.seasonal_leadtime_windows,
+            leadtime_agg_coord="leadtime",
+            clim_period=datasets.clim_period,
+            period_reference=METRIC_PERIOD_REFERENCE,
+            period_dim=period_dim,
+            periods_requested=["all"],
+            leadtime_unit=datasets.leadtime_unit,
+            align=False,
+            fair_correction=False,
+        )
+
+        result = result.merge(
+            _metric_time_series(
+                correction_metrics["rmse"],
+                "correction_predicted_rms",
+            ),
+            on="init_time",
+            how="left",
+            validate="one_to_one",
+        )
+
+    # ------------------------------------------------------
+    # Metric improvements
+    # ------------------------------------------------------
+
+    suffix_to_unit = {
+        "_percentage": "%",
+        "_difference": "Δ",
+        "_normalized": "normalized",
+    }
+
+    for metric, units in improvement_units.items():
         improvements = build_metric_improvements(
             by_model["fc"],
             by_model["mlfc"],
@@ -3278,61 +3214,74 @@ def calculate_library_metric_table(
             improvement_units=units,
         )
 
-        # Unit identification
-        suffix_to_unit = {
-            "_percentage": "%",
-            "_difference": "Δ",
-            "_normalized": "normalized",
-        }
-
         found_units = set()
+
         for name, da in improvements.items():
             unit = next(
                 (
-                    unit for suffix, unit in suffix_to_unit.items()
+                    unit
+                    for suffix, unit in suffix_to_unit.items()
                     if str(name).endswith(suffix)
                 ),
                 None,
             )
 
-            if unit is None:
-                raise ValueError(f"Cannot identify improvement unit for {name!r}")
-            if unit not in units:
-                raise ValueError(f"Unexpected improvement unit {unit!r} for {metric}")
+            if unit is None or unit not in units:
+                raise ValueError(
+                    f"Unexpected improvement representation: {name!r}"
+                )
+
             if unit in found_units:
-                raise ValueError(f"Duplicate improvement unit {unit!r} for {metric}")
+                raise ValueError(
+                    f"Duplicate improvement unit {unit!r} "
+                    f"for {metric!r}"
+                )
 
             found_units.add(unit)
-            col = f"improvement_{metric}_{unit}"
 
             result = result.merge(
-                _metric_time_series(da, col),
+                _metric_time_series(
+                    da,
+                    f"improvement_{metric}_{unit}",
+                ),
                 on="init_time",
                 how="left",
                 validate="one_to_one",
             )
 
         if found_units != set(units):
-            raise ValueError(f"Missing units for {metric}: {set(units) - found_units}")
+            raise ValueError(
+                f"Missing improvement units for {metric!r}: "
+                f"{set(units) - found_units}"
+            )
 
     return result
 
 
 def main() -> None:
-    settings = get_experiment_configs(
-        EXPERIMENTS_ROOT,
-        var_fc=VARIABLES,
-        region_name=REGIONS,
-        **FILTERS,
-    )
+    root, settings = get_selection()
 
-    if not settings:
-        raise RuntimeError("No matching experiments found")
-
+    print(f"Campaign: {root.name}")
     print(f"Found {len(settings)} matching experiment(s).")
 
+    run_independent_analysis = any((
+        ANALYZE_FEATURE_MAPS,
+        ANALYZE_CBAM,
+        ANALYZE_LAYER_STATISTICS,
+        ANALYZE_CHANNEL_PARTICIPATION,
+        PLOT_BATCH_SUMMARY_PANELS,
+        ANALYZE_SPATIAL_SUMMARY_SCATTERS,
+    ))
+
     for s in settings:
+        if not (
+            run_independent_analysis
+            or PLOT_KERNEL_WEIGHTS
+        ):
+            continue
+
         start, end = resolve_inference_range(s)
+
         feature_root = (
             s.exp_dir
             / "inference"
@@ -3349,6 +3298,15 @@ def main() -> None:
             / f"{start}_{end}"
             / f"leadtime_{LEADTIME}"
         )
+
+        if PLOT_KERNEL_WEIGHTS:
+            plot_kernel_weights(
+                feature_root / "kernels.pt",
+                base_output / "learned_kernels",
+            )
+
+        if not run_independent_analysis:
+            continue
 
         cases = select_independent_analysis_cases(feature_root)
         print(
@@ -3457,12 +3415,13 @@ def main() -> None:
             save_spatial_summary_scatters(spatial_summary_rows, base_output / "spatial_summary_scatter", metric_df)
         if PLOT_BATCH_SUMMARY_PANELS:
             plot_batch_summary_panels(batch_panel_maps, base_output / "batch_summary_panels")
-        if PLOT_KERNEL_WEIGHTS:
-            plot_kernel_weights(feature_root / "kernels.pt", base_output / "learned_kernels")
 
-    # Pairwise comparisons remain a completely separate opt-in path
+    # ------------------------------------------------------
+    # Pairwise sample comparisons
+    # ------------------------------------------------------
+
     if RUN_SAMPLE_COMPARISON:
-        run_sample_comparison()
+        run_sample_comparison(settings)
 
 
 if __name__ == "__main__":
