@@ -46,10 +46,10 @@ SpatialRange = tuple[float, float] | None
 @dataclass
 class MetricDatasets:
     an: xr.Dataset
-    an_clim: xr.Dataset
+    an_clim: xr.Dataset | None
 
     models: dict[ModelName, xr.Dataset]
-    climatologies: dict[ModelName, xr.Dataset]
+    climatologies: dict[ModelName, xr.Dataset | None]
 
     time_range: tuple[str, str]
     clim_time_range: tuple[str, str]
@@ -391,6 +391,7 @@ def prepare_metric_datasets(
     s: Settings,
     *,
     time_range: TimeRange = "test",
+    load_climatologies: bool = True,
     clim_time_range: TimeRange = "train",
     inference_period: TimeRange | None = None,
     leadtimes: Sequence[int | float] | None = None,
@@ -514,33 +515,41 @@ def prepare_metric_datasets(
     # Load climatologies
     # ----------------------------------------------------------
 
-    fc_clim, an_clim, mlfc_clim = (
-        calculate_save_and_subset_climatologies(
+    if "clim-fc" in models and not load_climatologies:
+        raise ValueError("The climatological forecast requires climatologies")
+
+    fc_clim = None
+    an_clim = None
+    mlfc_clim = None
+
+    if load_climatologies:
+        fc_clim, an_clim, mlfc_clim = (
+            calculate_save_and_subset_climatologies(
+                s,
+                leadtime_units=leadtime_unit,
+                force=recalculate_climatology,
+                clim_period=clim_period,
+                rolling_window=clim_rolling_window,
+                rolling_center=True,
+                rolling_min_periods=1,
+                lat_range=valid_lat_range,
+                lon_range=valid_lon_range,
+                time_range=valid_clim_time_range,
+                interpolate=interpolate,
+                build_analysis=build_analysis,
+                include_mlfc="mlfc" in models,
+            )
+        )
+
+        mlfc_clim = assign_corrected_leadtimes(
+            mlfc_clim,
             s,
-            leadtime_units=leadtime_unit,
-            force=recalculate_climatology,
-            clim_period=clim_period,
-            rolling_window=clim_rolling_window,
-            rolling_center=True,
-            rolling_min_periods=1,
-            lat_range=valid_lat_range,
-            lon_range=valid_lon_range,
-            time_range=valid_clim_time_range,
-            interpolate=interpolate,
-            build_analysis=build_analysis,
-            include_mlfc="mlfc" in models,
         )
-    )
 
-    mlfc_clim = assign_corrected_leadtimes(
-        mlfc_clim,
-        s,
-    )
-
-    if "mlfc" in models and mlfc_clim is None:
-        raise ValueError(
-            f"MLFC climatology unavailable for {s.output_name}."
-        )
+        if "mlfc" in models and mlfc_clim is None:
+            raise ValueError(
+                f"MLFC climatology unavailable for {s.output_name}."
+            )
 
     # ----------------------------------------------------------
     # Leadtime selection
@@ -554,13 +563,15 @@ def prepare_metric_datasets(
         leadtime_dim: selected_leadtimes,
     })
 
-    fc_clim = fc_clim.sel({
-        leadtime_dim: selected_leadtimes,
-    })
+    fc_clim = subset_leadtimes(
+        fc_clim,
+        selected_leadtimes,
+    )
 
-    an_clim = an_clim.sel({
-        leadtime_dim: selected_leadtimes,
-    })
+    an_clim = subset_leadtimes(
+        an_clim,
+        selected_leadtimes,
+    )
 
     mlfc = subset_leadtimes(
         mlfc,
@@ -577,13 +588,16 @@ def prepare_metric_datasets(
     # ----------------------------------------------------------
 
     model_datasets: dict[ModelName, xr.Dataset] = {}
-    model_climatologies: dict[ModelName, xr.Dataset] = {}
+    model_climatologies: dict[ModelName, xr.Dataset | None] = {}
 
     if "fc" in models:
         model_datasets["fc"] = fc
         model_climatologies["fc"] = fc_clim
 
     if "clim-fc" in models:
+        if fc_clim is None or an_clim is None:
+            raise ValueError("Missing climatologies for climatological forecast")
+
         clim_fc, clim_fc_clim = (
             build_climatological_forecast(
                 s,
@@ -597,23 +611,20 @@ def prepare_metric_datasets(
         model_datasets["clim-fc"] = clim_fc
         model_climatologies["clim-fc"] = clim_fc_clim
 
-    if (
-        "mlfc" in models
-        and mlfc is not None
-        and mlfc_clim is not None
-    ):
+    if "mlfc" in models and mlfc is not None:
         model_datasets["mlfc"] = mlfc
         model_climatologies["mlfc"] = mlfc_clim
 
-    # get_metrics uses a single variable name for FC and AN.
+    # get_metrics uses a single variable name for FC and AN
     if s.var_an != s.var_fc:
         an = an.rename({
             s.var_an: s.var_fc,
         })
 
-        an_clim = an_clim.rename({
-            s.var_an: s.var_fc,
-        })
+        if an_clim is not None:
+            an_clim = an_clim.rename({
+                s.var_an: s.var_fc,
+            })
 
     return MetricDatasets(
         an=an,
