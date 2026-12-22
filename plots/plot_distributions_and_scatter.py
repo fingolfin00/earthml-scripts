@@ -11,11 +11,9 @@ configure_matplotlib()
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
-
 import numpy as np
 import pandas as pd
 import xarray as xr
-
 from earthml import (
     ClimPeriod,
     FieldName,
@@ -37,23 +35,18 @@ from earthml.metrics import (
     get_metrics,
     get_required_improvement_metrics,
 )
-from earthml.plots import safe_label
-
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-
 from metrics import (
     ClimatologyAlignment,
     TimeRange,
+    get_climatology_label,
     get_climatology_times,
-    initialization_times_hash,
     resolve_spatial_range,
 )
-
 from scipy import stats as scipy_stats
 from scipy.special import logsumexp
 from scipy.stats import gaussian_kde, spearmanr
-
 from spectra import collect_spectral_diagnostics, spearman_vs_wavenumber
 
 # ============================================================================
@@ -424,8 +417,8 @@ MEAN_STD_REFERENCE_BANDS: list[ReferenceBandSpec] = [
 COLOR_BY_PERFORMANCE = True
 PERFORMANCE_SPLIT: Literal["train", "val", "test"] = "test"
 
-# PERFORMANCE_METRIC = "rmse_anom" # seasonal
-PERFORMANCE_METRIC = "rmse"
+PERFORMANCE_METRIC = "rmse_anom" # seasonal
+# PERFORMANCE_METRIC = "rmse" # weather
 
 PERFORMANCE_METRICS_NORMALIZED = False
 
@@ -1994,6 +1987,7 @@ def get_experiment_output_dir(
             f"input_{INPUT_CHANNEL if INPUT_CHANNEL is not None else 0}"
             f"_target_{TARGET_CHANNEL if TARGET_CHANNEL is not None else 0}"
         )
+
     if REALIZATION_MODE == "member":
         experiment_output = experiment_output / f"sample_{SAMPLE_WITHIN_INIT if SAMPLE_WITHIN_INIT is not None else 0}"
         if PLOT_MEAN_STD_SCATTERS:
@@ -2013,18 +2007,12 @@ def get_experiment_output_dir(
 
     if requires_evaluation_climatologies():
 
-        clim_label = safe_label(
-            select_time_range(s, CLIM_TIME_RANGE)
+        experiment_output /= get_climatology_label(
+            time_range=select_time_range(s, CLIM_TIME_RANGE),
+            clim_period=CLIM_PERIOD,
+            rolling_window=CLIM_ROLLING_WINDOW,
+            climatology_times=climatology_times,
         )
-
-        clim_times_hash = initialization_times_hash(
-            climatology_times
-        )
-
-        if clim_times_hash is not None:
-            clim_label += f"_th{clim_times_hash}"
-
-        experiment_output /= f"clim_{clim_label}"
 
     return experiment_output
 

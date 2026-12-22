@@ -11,7 +11,6 @@ configure_matplotlib()
 import numpy as np
 import pandas as pd
 import xarray as xr
-
 from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS  # noqa: F401
 from earthml import (
     ClimPeriod,
@@ -36,13 +35,11 @@ from earthml.plots import (
     plot_field_timeseries,
     safe_label,
 )
-
 from matplotlib.path import Path as MplPath
-
 from metrics import (
     ClimatologyAlignment,
+    get_climatology_label,
     get_climatology_times,
-    initialization_times_hash,
 )
 
 # ==========================================================
@@ -719,18 +716,16 @@ def plot_timeseries(
 
     if CATEGORY in {"anomaly", "anomaly_error"} or INCLUDE_CLIM_FC:
 
-        clim_label = safe_label(
-            select_time_range(s, CLIM_TIME_RANGE)
+        output_dir /= get_climatology_label(
+            time_range=select_time_range(s, CLIM_TIME_RANGE),
+            clim_period=(
+                s.clim_period
+                if CLIM_PERIOD is None
+                else CLIM_PERIOD
+            ),
+            rolling_window=CLIM_ROLLING_WINDOW,
+            climatology_times=climatology_times,
         )
-
-        clim_times_hash = initialization_times_hash(
-            climatology_times
-        )
-
-        if clim_times_hash is not None:
-            clim_label += f"_th{clim_times_hash}"
-
-        output_dir /= f"clim_{clim_label}"
 
     out_file = (
         output_dir

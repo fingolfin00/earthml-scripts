@@ -6,11 +6,9 @@ configure_matplotlib()
 
 import pandas as pd
 import xarray as xr
-
 from earthml import ClimPeriod, Settings
 from earthml.metrics import LeadtimeAgg, PeriodReference
 from earthml.plots import lead_label, plot_rank_histogram, safe_label
-
 from metrics import (
     ClimatologyAlignment,
     MetricDatasets,
@@ -18,7 +16,6 @@ from metrics import (
     TimeRange,
     calculate_model_metrics,
     get_climatology_times,
-    initialization_times_hash,
     prepare_metric_datasets,
 )
 
@@ -99,8 +96,10 @@ PERIODS_REQUESTED = [
 # ==========================================================
 
 LEADTIMES: list[int] | None = None
-LEADTIME_AGG_MODE: LeadtimeAgg = "single"
-# "single", "aggregated", "seasonal_window"
+
+# LEADTIME_AGG_MODE: LeadtimeAgg = "single" # weather
+LEADTIME_AGG_MODE: LeadtimeAgg = "aggregated" # seasonal
+# LEADTIME_AGG_MODE: LeadtimeAgg = "seasonal_window"
 
 # ==========================================================
 # Metrics
@@ -190,15 +189,6 @@ def plot_histograms(
 ) -> int:
     saved = 0
 
-    clim_label = safe_label(datasets.clim_time_range)
-
-    clim_times_hash = initialization_times_hash(
-        datasets.climatology_times
-    )
-
-    if clim_times_hash is not None:
-        clim_label += f"_th{clim_times_hash}"
-
     for metric in METRICS:
         available_models = [
             model
@@ -238,7 +228,7 @@ def plot_histograms(
                     metric == "rank_histogram_anom"
                     or "clim-fc" in PLOT_MODELS
                 ):
-                    common_path /= f"clim_{clim_label}"
+                    common_path /= datasets.climatology_label
 
                 member_suffix = (
                     f"_neural{NEURAL_MEMBER}"

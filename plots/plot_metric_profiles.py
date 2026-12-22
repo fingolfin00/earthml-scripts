@@ -19,9 +19,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from dask.diagnostics.progress import ProgressBar
-
 from earthml import ClimPeriod, LeadtimeUnit, Settings
-
 from earthml.metrics import (
     ImprovementAgg,
     LeadtimeAgg,
@@ -33,11 +31,8 @@ from earthml.metrics import (
     is_deterministic,
     is_probabilistic,
 )
-
 from earthml.plots import plot_metric_profile, safe_label
-
 from matplotlib.colors import to_rgb
-
 from metrics import (
     MetricDatasets,
     ModelComparison,
@@ -45,6 +40,7 @@ from metrics import (
     TimeRange,
     get_common_initialization_times,
     get_required_models,
+    initialization_times_hash,
     prepare_metric_datasets,
 )
 
@@ -106,7 +102,7 @@ NEURAL_MEMBER_LINESTYLE = "--"
 # ==========================================================
 
 # Individual experiments
-PLOT_INDIVIDUAL_LEADTIME_PROFILES = True
+PLOT_INDIVIDUAL_LEADTIME_PROFILES = False
 PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES = False
 
 # Combined variables
@@ -116,7 +112,7 @@ PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES = False
 # Combined experiments
 PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES = False
 PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES = False
-PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES = False
+PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES = True
 
 # ==========================================================
 # Time selection
@@ -597,7 +593,7 @@ COMPARISON_LABELS = None
 
 COMPARISON_COLORS = None
 
-COMPARISON_LABEL_USE_INDEX = False # use numerical index for experiment curves and experiment-axis tick labels
+COMPARISON_LABEL_USE_INDEX = True # use numerical index for experiment curves and experiment-axis tick labels
 
 COMPARISON_LABEL_FIELDS = {
     "seed": "seed",
@@ -680,8 +676,8 @@ COMBINED_EXPERIMENT_AXIS_SORT_NUMERIC = False
 COMBINED_EXPERIMENT_AXIS_CONNECT = True
 
 # None -> use comparison_name with underscores replaced by spaces
-COMBINED_EXPERIMENT_AXIS_LABEL = None
-# COMBINED_EXPERIMENT_AXIS_LABEL = "Encodings"
+# COMBINED_EXPERIMENT_AXIS_LABEL = None
+COMBINED_EXPERIMENT_AXIS_LABEL = "Encodings"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Training samples"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Target modes"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
@@ -711,13 +707,29 @@ class ProfileContext:
     period_dim: str
     periods_requested: tuple[str, ...]
 
+    climatology_label: str
+    evaluation_times_hash: str | None
+
     @property
     def leadtime_label(self) -> str:
         return f"Lead time [{self.leadtime_unit.value}]"
 
     @property
     def period_label(self) -> str:
-        return get_period_profile_label(PERIOD_REFERENCE, self.clim_period)
+        return get_period_profile_label(
+            PERIOD_REFERENCE,
+            self.clim_period,
+        )
+
+    @property
+    def evaluation_label(self) -> str:
+        if self.evaluation_times_hash is None:
+            return f"time_{safe_label(self.time_range)}"
+
+        return (
+            f"time_{safe_label(self.time_range)}"
+            f"_th{self.evaluation_times_hash}"
+        )
 
     def group_key(self) -> tuple:
         return (
@@ -730,6 +742,8 @@ class ProfileContext:
             self.clim_period,
             self.period_dim,
             self.periods_requested,
+            self.climatology_label,
+            self.evaluation_times_hash,
         )
 
 
@@ -1044,16 +1058,30 @@ def prepare_profiles(
 
     context = ProfileContext(
         time_range=valid_time_range,
-        lat_range=tuple(datasets.lat_range) if datasets.lat_range is not None else None,
-        lon_range=tuple(datasets.lon_range) if datasets.lon_range is not None else None,
+        lat_range=(
+            tuple(datasets.lat_range)
+            if datasets.lat_range is not None
+            else None
+        ),
+        lon_range=(
+            tuple(datasets.lon_range)
+            if datasets.lon_range is not None
+            else None
+        ),
         leadtimes=tuple(datasets.leadtimes),
         leadtime_unit=datasets.leadtime_unit,
         leadtime_dim=(
-            datasets.leadtime_dim if LEADTIME_AGG_MODE == "single" else "leadtime_seasonal"
+            datasets.leadtime_dim
+            if LEADTIME_AGG_MODE == "single"
+            else "leadtime_seasonal"
         ),
         clim_period=clim_period,
         period_dim=f"{PERIOD_REFERENCE}_{clim_period.value}",
         periods_requested=get_requested_periods(clim_period),
+        climatology_label=datasets.climatology_label,
+        evaluation_times_hash=initialization_times_hash(
+            common_times
+        ),
     )
 
     metrics_by_model, fields_by_model, members_by_model = calculate_profile_metrics(
@@ -1223,16 +1251,14 @@ def plot_individual_profiles(
                         period_value
                     )
                     / (
-                        f"time_"
-                        f"{safe_label(context.time_range)}"
-                        f"_lat_"
-                        f"{safe_label(context.lat_range)}"
-                        f"_lon_"
-                        f"{safe_label(context.lon_range)}"
+                        f"{context.evaluation_label}"
+                        f"_lat_{safe_label(context.lat_range)}"
+                        f"_lon_{safe_label(context.lon_range)}"
                     )
                     / metric
                     / METRIC_AGG_MODE
                     / IMPROVEMENT_AGG_MODE
+                    / context.climatology_label
                 )
 
                 difference_suffix = (
@@ -1352,16 +1378,14 @@ def plot_individual_profiles(
                         / "absolute"
                         / leadtime_label
                         / (
-                            f"time_"
-                            f"{safe_label(context.time_range)}"
-                            f"_lat_"
-                            f"{safe_label(context.lat_range)}"
-                            f"_lon_"
-                            f"{safe_label(context.lon_range)}"
+                            f"{context.evaluation_label}"
+                            f"_lat_{safe_label(context.lat_range)}"
+                            f"_lon_{safe_label(context.lon_range)}"
                         )
                         / metric
                         / METRIC_AGG_MODE
                         / IMPROVEMENT_AGG_MODE
+                        / context.climatology_label
                     )
 
                     filename = (
@@ -1529,16 +1553,14 @@ def plot_individual_profiles(
                                 period_value
                             )
                             / (
-                                f"time_"
-                                f"{safe_label(context.time_range)}"
-                                f"_lat_"
-                                f"{safe_label(context.lat_range)}"
-                                f"_lon_"
-                                f"{safe_label(context.lon_range)}"
+                                f"{context.evaluation_label}"
+                                f"_lat_{safe_label(context.lat_range)}"
+                                f"_lon_{safe_label(context.lon_range)}"
                             )
                             / metric
                             / METRIC_AGG_MODE
                             / IMPROVEMENT_AGG_MODE
+                            / context.climatology_label
                         )
 
                         filename = (
@@ -1636,16 +1658,14 @@ def plot_individual_profiles(
                                 )
                                 / leadtime_label
                                 / (
-                                    f"time_"
-                                    f"{safe_label(context.time_range)}"
-                                    f"_lat_"
-                                    f"{safe_label(context.lat_range)}"
-                                    f"_lon_"
-                                    f"{safe_label(context.lon_range)}"
+                                    f"{context.evaluation_label}"
+                                    f"_lat_{safe_label(context.lat_range)}"
+                                    f"_lon_{safe_label(context.lon_range)}"
                                 )
                                 / metric
                                 / METRIC_AGG_MODE
                                 / IMPROVEMENT_AGG_MODE
+                                / context.climatology_label
                             )
 
                             filename = (
@@ -1924,16 +1944,14 @@ def plot_combined_variable_profiles(
                         / safe_label(period_dim)
                         / safe_label(period_value)
                         / (
-                            f"time_"
-                            f"{safe_label(context.time_range)}"
-                            f"_lat_"
-                            f"{safe_label(context.lat_range)}"
-                            f"_lon_"
-                            f"{safe_label(context.lon_range)}"
+                            f"{context.evaluation_label}"
+                            f"_lat_{safe_label(context.lat_range)}"
+                            f"_lon_{safe_label(context.lon_range)}"
                         )
                         / metric
                         / METRIC_AGG_MODE
                         / IMPROVEMENT_AGG_MODE
+                        / context.climatology_label
                     )
 
                     filename = (
@@ -2071,16 +2089,14 @@ def plot_combined_variable_profiles(
                         / "climatology"
                         / leadtime_label
                         / (
-                            f"time_"
-                            f"{safe_label(context.time_range)}"
-                            f"_lat_"
-                            f"{safe_label(context.lat_range)}"
-                            f"_lon_"
-                            f"{safe_label(context.lon_range)}"
+                            f"{context.evaluation_label}"
+                            f"_lat_{safe_label(context.lat_range)}"
+                            f"_lon_{safe_label(context.lon_range)}"
                         )
                         / metric
                         / METRIC_AGG_MODE
                         / IMPROVEMENT_AGG_MODE
+                        / context.climatology_label
                     )
 
                     filename = (
@@ -2457,21 +2473,30 @@ def plot_combined_absolute_profiles(
                         / safe_label(period_value)
                         / leadtime_label
                         / (
-                            f"time_{safe_label(context.time_range)}"
+                            f"{context.evaluation_label}"
                             f"_lat_{safe_label(context.lat_range)}"
                             f"_lon_{safe_label(context.lon_range)}"
                         )
                         / metric
                         / METRIC_AGG_MODE
                         / IMPROVEMENT_AGG_MODE
+                        / context.climatology_label
                     )
+
                     filename = (
                         f"{common_s.var_fc}_{metric}_experiment_axis_"
                         f"{leadtime_label}.png"
                     )
-                    out_file = COMMON_PLOT_DIR / common_path / filename
+
+                    out_file = (
+                        COMMON_PLOT_DIR
+                        / common_path
+                        / filename
+                    )
+
                     if out_file.exists() and not REGENERATE_PLOTS:
                         continue
+
                     print(f"Saving combined experiment-axis profile {out_file}")
 
                     plot_metric_profile(
@@ -2534,16 +2559,14 @@ def plot_combined_absolute_profiles(
                     period_value
                 )
                 / (
-                    f"time_"
-                    f"{safe_label(context.time_range)}"
-                    f"_lat_"
-                    f"{safe_label(context.lat_range)}"
-                    f"_lon_"
-                    f"{safe_label(context.lon_range)}"
+                    f"{context.evaluation_label}"
+                    f"_lat_{safe_label(context.lat_range)}"
+                    f"_lon_{safe_label(context.lon_range)}"
                 )
                 / metric
                 / METRIC_AGG_MODE
                 / IMPROVEMENT_AGG_MODE
+                / context.climatology_label
             )
 
             filename = (
@@ -2649,16 +2672,14 @@ def plot_combined_absolute_profiles(
                     / "absolute"
                     / leadtime_label
                     / (
-                        f"time_"
-                        f"{safe_label(context.time_range)}"
-                        f"_lat_"
-                        f"{safe_label(context.lat_range)}"
-                        f"_lon_"
-                        f"{safe_label(context.lon_range)}"
+                        f"{context.evaluation_label}"
+                        f"_lat_{safe_label(context.lat_range)}"
+                        f"_lon_{safe_label(context.lon_range)}"
                     )
                     / metric
                     / METRIC_AGG_MODE
                     / IMPROVEMENT_AGG_MODE
+                    / context.climatology_label
                 )
 
                 filename = (
@@ -2953,13 +2974,14 @@ def plot_combined_comparisons(
                                     / safe_label(period_value)
                                     / leadtime_label
                                     / (
-                                        f"time_{safe_label(context.time_range)}"
+                                        f"{context.evaluation_label}"
                                         f"_lat_{safe_label(context.lat_range)}"
                                         f"_lon_{safe_label(context.lon_range)}"
                                     )
                                     / metric
                                     / METRIC_AGG_MODE
                                     / IMPROVEMENT_AGG_MODE
+                                    / context.climatology_label
                                 )
 
                                 filename = (
@@ -2968,7 +2990,12 @@ def plot_combined_comparisons(
                                     f"experiment_axis_{leadtime_label}.png"
                                 )
 
-                                out_file = COMMON_PLOT_DIR / common_path / filename
+                                out_file = (
+                                    COMMON_PLOT_DIR
+                                    / common_path
+                                    / filename
+                                )
+
                                 if out_file.exists() and not REGENERATE_PLOTS:
                                     continue
 
@@ -3032,16 +3059,14 @@ def plot_combined_comparisons(
                                 period_value
                             )
                             / (
-                                f"time_"
-                                f"{safe_label(context.time_range)}"
-                                f"_lat_"
-                                f"{safe_label(context.lat_range)}"
-                                f"_lon_"
-                                f"{safe_label(context.lon_range)}"
+                                f"{context.evaluation_label}"
+                                f"_lat_{safe_label(context.lat_range)}"
+                                f"_lon_{safe_label(context.lon_range)}"
                             )
                             / metric
                             / METRIC_AGG_MODE
                             / IMPROVEMENT_AGG_MODE
+                            / context.climatology_label
                         )
 
                         filename = (
@@ -3144,16 +3169,14 @@ def plot_combined_comparisons(
                                 )
                                 / leadtime_label
                                 / (
-                                    f"time_"
-                                    f"{safe_label(context.time_range)}"
-                                    f"_lat_"
-                                    f"{safe_label(context.lat_range)}"
-                                    f"_lon_"
-                                    f"{safe_label(context.lon_range)}"
+                                    f"{context.evaluation_label}"
+                                    f"_lat_{safe_label(context.lat_range)}"
+                                    f"_lon_{safe_label(context.lon_range)}"
                                 )
                                 / metric
                                 / METRIC_AGG_MODE
                                 / IMPROVEMENT_AGG_MODE
+                                / context.climatology_label
                             )
 
                             filename = (
@@ -3334,16 +3357,14 @@ def plot_combined_comparisons(
                                 period_value
                             )
                             / (
-                                f"time_"
-                                f"{safe_label(context.time_range)}"
-                                f"_lat_"
-                                f"{safe_label(context.lat_range)}"
-                                f"_lon_"
-                                f"{safe_label(context.lon_range)}"
+                                f"{context.evaluation_label}"
+                                f"_lat_{safe_label(context.lat_range)}"
+                                f"_lon_{safe_label(context.lon_range)}"
                             )
                             / metric
                             / METRIC_AGG_MODE
                             / IMPROVEMENT_AGG_MODE
+                            / context.climatology_label
                         )
 
                         filename = (
@@ -3443,16 +3464,14 @@ def plot_combined_comparisons(
                                 )
                                 / leadtime_label
                                 / (
-                                    f"time_"
-                                    f"{safe_label(context.time_range)}"
-                                    f"_lat_"
-                                    f"{safe_label(context.lat_range)}"
-                                    f"_lon_"
-                                    f"{safe_label(context.lon_range)}"
+                                    f"{context.evaluation_label}"
+                                    f"_lat_{safe_label(context.lat_range)}"
+                                    f"_lon_{safe_label(context.lon_range)}"
                                 )
                                 / metric
                                 / METRIC_AGG_MODE
                                 / IMPROVEMENT_AGG_MODE
+                                / context.climatology_label
                             )
 
                             filename = (

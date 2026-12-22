@@ -11,7 +11,6 @@ configure_matplotlib()
 import numpy as np
 import pandas as pd
 import xarray as xr
-
 from earthml import (
     AggFieldName,
     ClimPeriod,
@@ -30,13 +29,11 @@ from earthml.base.fields import get_physical_climatological_baseline
 from earthml.plots import (
     VARIABLE_UNITS,
     plot_field_map,
-    safe_label,
 )
-
 from metrics import (
     ClimatologyAlignment,
+    get_climatology_label,
     get_climatology_times,
-    initialization_times_hash,
 )
 
 # ==========================================================
@@ -1026,18 +1023,16 @@ def get_field_map_dir(
 
     if not normalized:
 
-        clim_label = safe_label(
-            select_time_range(s, CLIM_TIME_RANGE)
+        output_dir /= get_climatology_label(
+            time_range=select_time_range(s, CLIM_TIME_RANGE),
+            clim_period=(
+                s.clim_period
+                if CLIM_PERIOD is None
+                else CLIM_PERIOD
+            ),
+            rolling_window=CLIM_ROLLING_WINDOW,
+            climatology_times=climatology_times,
         )
-
-        clim_times_hash = initialization_times_hash(
-            climatology_times
-        )
-
-        if clim_times_hash is not None:
-            clim_label += f"_th{clim_times_hash}"
-
-        output_dir /= f"clim_{clim_label}"
 
     if group != "physical":
         output_dir /= group

@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from dask.diagnostics.progress import ProgressBar
-
 from earthml import ClimPeriod, Settings
 from earthml.metrics import (
     LeadtimeAgg,
@@ -20,16 +19,15 @@ from earthml.metrics import (
     is_power,
 )
 from earthml.plots import lead_label, safe_label
-
 from matplotlib.colors import LogNorm
-
 from metrics import (
+    ClimatologyAlignment,
     MetricDatasets,
     ModelName,
     TimeRange,
+    get_climatology_times,
     prepare_metric_datasets,
 )
-
 
 SpectrumType = Literal["spatial", "temporal", "zonal", "meridional"]
 
@@ -110,8 +108,10 @@ PERIODS_REQUESTED = [
 # ==========================================================
 
 LEADTIMES: list[int] | None = None
-LEADTIME_AGG_MODE: LeadtimeAgg = "single"
-# "single", "aggregated", "seasonal_window"
+
+# LEADTIME_AGG_MODE: LeadtimeAgg = "single" # weather
+LEADTIME_AGG_MODE: LeadtimeAgg = "aggregated" # seasonal
+# LEADTIME_AGG_MODE: LeadtimeAgg = "seasonal_window"
 
 # ==========================================================
 # Power metrics
@@ -434,15 +434,6 @@ def plot_power_metrics(
     if NEURAL_MEMBER is not None:
         suffix += f"_neural{NEURAL_MEMBER}"
 
-    clim_label = safe_label(datasets.clim_time_range)
-
-    clim_times_hash = initialization_times_hash(
-        datasets.climatology_times
-    )
-
-    if clim_times_hash is not None:
-        clim_label += f"_th{clim_times_hash}"
-
     for metric in metrics:
         missing = [
             model
@@ -494,7 +485,7 @@ def plot_power_metrics(
                     )
                     / metric
                     / LEADTIME_AGG_MODE
-                    / f"clim_{clim_label}"
+                    / datasets.climatology_label
                 )
 
                 if n_freq == 1:

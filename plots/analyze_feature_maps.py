@@ -1,6 +1,5 @@
 import math
 import re
-
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
@@ -14,15 +13,11 @@ from selection import (
 configure_matplotlib()
 
 import matplotlib.pyplot as plt
-
 import numpy as np
 import pandas as pd
-
 import torch
 import torch.nn.functional as F
-
 import xarray as xr
-
 from earthml import (
     ClimPeriod,
     Settings,
@@ -37,18 +32,15 @@ from earthml.metrics import (
     is_deterministic,
     is_probabilistic,
 )
-from earthml.plots import safe_label
-
-from scipy.stats import spearmanr
-
 from metrics import (
     ClimatologyAlignment,
     TimeRange,
     calculate_model_metrics,
+    get_climatology_label,
     get_climatology_times,
-    initialization_times_hash,
     prepare_metric_datasets,
 )
+from scipy.stats import spearmanr
 
 # ==========================================================
 # Data selection
@@ -3275,20 +3267,14 @@ def get_metric_output_dir(
     ):
         return base_output
 
-    clim_label = safe_label(
-        select_time_range(s, METRIC_CLIM_TIME_RANGE)
+    return base_output / get_climatology_label(
+        time_range=select_time_range(
+            s,
+            METRIC_CLIM_TIME_RANGE,
+        ),
+        clim_period=METRIC_CLIM_PERIOD,
+        climatology_times=climatology_times,
     )
-
-    clim_label += f"_{METRIC_CLIM_PERIOD.value}"
-
-    clim_times_hash = initialization_times_hash(
-        climatology_times
-    )
-
-    if clim_times_hash is not None:
-        clim_label += f"_th{clim_times_hash}"
-
-    return base_output / f"clim_{clim_label}"
 
 
 def main() -> None:

@@ -12,19 +12,17 @@ configure_matplotlib()
 
 import pandas as pd
 import xarray as xr
-
 from earthml import ClimPeriod, Settings
 from earthml.metrics import (
     STD_REFERENCE_METRICS,
     ImprovementUnit,
     LeadtimeAgg,
+    get_initialization_times,
     is_deterministic,
     metric_improved_indicator,
-    get_initialization_times,
 )
 from earthml.plots import lead_label, plot_metric_timeseries, safe_label
 from earthml.plots.utils import get_improvement_unit_from_model
-
 from metrics import (
     ClimatologyAlignment,
     MetricDatasets,
@@ -35,7 +33,6 @@ from metrics import (
     calculate_model_metrics,
     get_climatology_times,
     get_required_models,
-    initialization_times_hash,
     prepare_metric_datasets,
 )
 from spatial import subset_spatial_region
@@ -622,17 +619,6 @@ def get_output_dir(
     else:
         root = root / "comparisons" / safe_label(comparison_model)
 
-    clim_label = safe_label(
-        datasets.clim_time_range
-    )
-
-    clim_times_hash = initialization_times_hash(
-        datasets.climatology_times
-    )
-
-    if clim_times_hash is not None:
-        clim_label += f"_th{clim_times_hash}"
-
     return (
         root
         / safe_label(period_dim)
@@ -640,7 +626,7 @@ def get_output_dir(
         / f"time_{safe_label(datasets.time_range)}_loc_{safe_label(location)}"
         / metric
         / LEADTIME_AGG_MODE
-        / f"clim_{clim_label}"
+        / datasets.climatology_label
     )
 
 

@@ -17,7 +17,6 @@ configure_matplotlib()
 import numpy as np
 import pandas as pd
 import xarray as xr
-
 from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS
 from earthml import ClimPeriod, Settings
 from earthml.metrics import (
@@ -28,7 +27,6 @@ from earthml.metrics import (
 )
 from earthml.plots import lead_label, plot_metric_map, safe_label
 from matplotlib.colors import Colormap
-
 from metrics import (
     ClimatologyAlignment,
     MetricDatasets,
@@ -39,7 +37,6 @@ from metrics import (
     calculate_model_metrics,
     get_climatology_times,
     get_required_models,
-    initialization_times_hash,
     prepare_metric_datasets,
 )
 
@@ -158,6 +155,22 @@ CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
 INFERENCE_PERIOD: TimeRange | None = None
 # INFERENCE_PERIOD = ("2025-01-01", "2025-10-10")
 
+PERIODS_REQUESTED = [
+    # "01",
+    # "02",
+    # "03",
+    # "04",
+    # "05",
+    # "06",
+    # "07",
+    # "08",
+    # "09",
+    # "10",
+    # "11",
+    # "12",
+    "all",
+]
+
 # ==========================================================
 # Leadtime
 # ==========================================================
@@ -165,8 +178,8 @@ INFERENCE_PERIOD: TimeRange | None = None
 LEADTIMES = None
 # LEADTIMES: list[int] | None = [6]
 
-# LEADTIME_AGG_MODE: LeadtimeAgg = "single"
-LEADTIME_AGG_MODE: LeadtimeAgg = "aggregated"
+# LEADTIME_AGG_MODE: LeadtimeAgg = "single" # weather
+LEADTIME_AGG_MODE: LeadtimeAgg = "aggregated" # seasonal
 # LEADTIME_AGG_MODE: LeadtimeAgg = "seasonal_window"
 
 HOVMOLLER_TIME_AGG: ClimPeriod | None = ClimPeriod.MONTH
@@ -439,9 +452,8 @@ def reference_plot_key(
         s.model_fc, s.model_an, s.var_fc, s.var_an,
         str(s.input_fc), str(s.input_an), str(OROGRAPHY_PATH),
         s.region_name, datasets.lat_range, datasets.lon_range,
-        datasets.time_range, datasets.clim_time_range,
-        initialization_times_hash(datasets.climatology_times),
-        datasets.clim_period, CLIM_ROLLING_WINDOW,
+        datasets.time_range,
+        datasets.climatology_label,
         datasets.leadtime_unit, datasets.leadtimes,
         s.seasonal_leadtime_windows, s.lead_period_offset,
         s.interpolate_analysis if INTERPOLATE is None else INTERPOLATE,
@@ -592,20 +604,8 @@ def plot_metric_fields(
                 )
                 / metric
                 / LEADTIME_AGG_MODE
+                / datasets.climatology_label
             )
-
-            clim_label = safe_label(
-                datasets.clim_time_range
-            )
-
-            clim_times_hash = initialization_times_hash(
-                datasets.climatology_times
-            )
-
-            if clim_times_hash is not None:
-                clim_label += f"_th{clim_times_hash}"
-
-            common_path /= f"clim_{clim_label}"
 
             # Distinguish new optional representations without changing the default map filename convention
             if METRIC_KIND != "maps":
