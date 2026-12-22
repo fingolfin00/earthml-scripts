@@ -15,7 +15,9 @@ from selection import (
 configure_matplotlib()
 
 import numpy as np
+import pandas as pd
 import xarray as xr
+
 from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS
 from earthml import ClimPeriod, Settings
 from earthml.metrics import (
@@ -26,14 +28,18 @@ from earthml.metrics import (
 )
 from earthml.plots import lead_label, plot_metric_map, safe_label
 from matplotlib.colors import Colormap
+
 from metrics import (
+    ClimatologyAlignment,
     MetricDatasets,
     ModelComparison,
     ModelName,
     TimeRange,
     calculate_metric_comparisons,
     calculate_model_metrics,
+    get_climatology_times,
     get_required_models,
+    initialization_times_hash,
     prepare_metric_datasets,
 )
 
@@ -141,16 +147,16 @@ PLOT_LOCATIONS: list[str] = [
 
 TIME_RANGE: TimeRange = "test"
 # TIME_RANGE = ("2018-01-01", "2022-12-31")
+
 CLIM_TIME_RANGE: TimeRange = "train_val"
 # CLIM_TIME_RANGE = "train"
+
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
 INFERENCE_PERIOD: TimeRange | None = None
 # INFERENCE_PERIOD = ("2025-01-01", "2025-10-10")
-
-PERIODS_REQUESTED = [
-    # "01", "02", "03", "04", "05", "06",
-    # "07", "08", "09", "10", "11", "12",
-    "all",
-]
 
 # ==========================================================
 # Leadtime
@@ -422,8 +428,11 @@ def _cache_metadata_value(value: object) -> object:
     raise TypeError(f"Unsupported cache metadata value: {type(value).__name__}")
 
 
-def reference_plot_key(s: Settings, datasets: MetricDatasets) -> str:
-    """Separate shared reference plots with different evaluation support."""
+def reference_plot_key(
+    s: Settings,
+    datasets: MetricDatasets,
+) -> str:
+    """Separate shared reference plots with different evaluation support"""
 
     digest = sha256()
     metadata = (
@@ -431,6 +440,7 @@ def reference_plot_key(s: Settings, datasets: MetricDatasets) -> str:
         str(s.input_fc), str(s.input_an), str(OROGRAPHY_PATH),
         s.region_name, datasets.lat_range, datasets.lon_range,
         datasets.time_range, datasets.clim_time_range,
+        initialization_times_hash(datasets.climatology_times),
         datasets.clim_period, CLIM_ROLLING_WINDOW,
         datasets.leadtime_unit, datasets.leadtimes,
         s.seasonal_leadtime_windows, s.lead_period_offset,
@@ -446,7 +456,7 @@ def reference_plot_key(s: Settings, datasets: MetricDatasets) -> str:
         default=_cache_metadata_value,
     ).encode())
 
-    # Hash actual coordinate values rather than just the requested time range.
+    # Hash actual coordinate values rather than just the requested time range
     reference_datasets = [datasets.an, datasets.an_clim]
 
     for model in ("fc", "clim-fc"):
@@ -554,6 +564,7 @@ def plot_metric_fields(
     shared = not is_improvement and plot_model in {"fc", "clim-fc"}
     regenerate = ("improvement" if is_improvement else plot_model) in REGENERATE_PLOTS
     has_neural_members = "neural_member" in da.dims
+
     da = select_neural_metric(da)
 
     for dim in (period_dim, leadtime_agg_coord):
@@ -583,8 +594,20 @@ def plot_metric_fields(
                 / LEADTIME_AGG_MODE
             )
 
-            # Distinguish new optional representations without changing
-            # the default map filename convention.
+            clim_label = safe_label(
+                datasets.clim_time_range
+            )
+
+            clim_times_hash = initialization_times_hash(
+                datasets.climatology_times
+            )
+
+            if clim_times_hash is not None:
+                clim_label += f"_th{clim_times_hash}"
+
+            common_path /= f"clim_{clim_label}"
+
+            # Distinguish new optional representations without changing the default map filename convention
             if METRIC_KIND != "maps":
                 common_path /= f"time_agg_{safe_label(HOVMOLLER_TIME_AGG)}"
 
@@ -640,8 +663,15 @@ def plot_metric_fields(
 # Experiment orchestration
 # ==========================================================
 
-def plot_experiment(s: Settings) -> int:
-    required_models = get_required_models(PLOT_MODELS, MODEL_COMPARISONS)
+def plot_experiment(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> int:
+    required_models = get_required_models(
+        PLOT_MODELS,
+        MODEL_COMPARISONS,
+    )
 
     datasets = prepare_metric_datasets(
         s,
@@ -657,6 +687,7 @@ def plot_experiment(s: Settings) -> int:
         build_analysis=BUILD_ANALYSIS,
         recalculate_climatology=RECALCULATE_CLIMATOLOGY,
         models=required_models,
+        climatology_times=climatology_times,
     )
 
     leadtime_agg_coord = (
@@ -760,12 +791,49 @@ def plot_experiment(s: Settings) -> int:
 
 def main() -> None:
     validate_plot_configuration()
+
     root, settings = get_selection()
-    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    print(
+        f"Found {len(settings)} matching "
+        f"experiment(s) in {root}"
+    )
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    required_models = get_required_models(
+        PLOT_MODELS,
+        MODEL_COMPARISONS,
+    )
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if "mlfc" in required_models
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
 
     saved = 0
-    for s in settings:
-        saved += plot_experiment(s)
+
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
+        saved += plot_experiment(
+            s,
+            climatology_times=climatology_times,
+        )
 
     print(f"Done. Saved {saved} plots.")
 
