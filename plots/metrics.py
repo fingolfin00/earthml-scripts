@@ -64,6 +64,16 @@ class MetricDatasets:
     leadtimes: list[int | float]
 
     climatology_times: pd.DatetimeIndex | None = None
+    clim_rolling_window: int | None = None
+
+    @property
+    def climatology_label(self) -> str:
+        return get_climatology_label(
+            time_range=self.clim_time_range,
+            clim_period=self.clim_period,
+            rolling_window=self.clim_rolling_window,
+            climatology_times=self.climatology_times,
+        )
 
 # ==========================================================
 # Selection helpers
@@ -191,6 +201,40 @@ def initialization_times_hash(
     return hashlib.sha256(
         times.asi8.astype("<i8").tobytes()
     ).hexdigest()[:16]
+
+
+def get_climatology_label(
+    time_range: tuple[str, str],
+    clim_period: ClimPeriod,
+    rolling_window: int | None = None,
+    climatology_times: pd.Index | None = None,
+) -> str:
+    """Return a filesystem-safe label identifying a climatology"""
+
+    start_label = pd.Timestamp(
+        time_range[0]
+    ).strftime("%Y%m%dT%H%M%S")
+
+    end_label = pd.Timestamp(
+        time_range[1]
+    ).strftime("%Y%m%dT%H%M%S")
+
+    label = (
+        f"clim_{start_label}_{end_label}"
+        f"_{clim_period.value}"
+    )
+
+    if rolling_window is not None:
+        label += f"_rw{rolling_window}"
+
+    times_hash = initialization_times_hash(
+        climatology_times
+    )
+
+    if times_hash is not None:
+        label += f"_th{times_hash}"
+
+    return label
 
 
 def filter_initialization_times(
@@ -1055,6 +1099,7 @@ def prepare_metric_datasets(
         climatology_times=(
             climatology_times if load_climatologies else None
         ),
+        clim_rolling_window=clim_rolling_window,
     )
 
 
