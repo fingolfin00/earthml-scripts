@@ -21,7 +21,7 @@ from utils.selection import select_saved_experiments
 EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "seasonal"
 MACHINE_NAME: Literal["juno", "macstudio"] = "macstudio"
 
-EXPERIMENT_NAME = "weather_atmo_encoding_small_net"
+EXPERIMENT_NAME = "experiments"
 
 VARIABLES: list[str] | None = [
     # Atmosphere
