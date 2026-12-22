@@ -11,6 +11,7 @@ configure_matplotlib()
 import numpy as np
 import pandas as pd
 import xarray as xr
+
 from configs.locations import CITY_LOCATIONS, SEA_LOCATIONS  # noqa: F401
 from earthml import (
     ClimPeriod,
@@ -35,7 +36,14 @@ from earthml.plots import (
     plot_field_timeseries,
     safe_label,
 )
+
 from matplotlib.path import Path as MplPath
+
+from metrics import (
+    ClimatologyAlignment,
+    get_climatology_times,
+    initialization_times_hash,
+)
 
 # ==========================================================
 # Definitions
@@ -46,21 +54,17 @@ FieldDatasets = dict[str, xr.Dataset | None]
 FieldSeries = dict[str, xr.DataArray | None]
 
 # ==========================================================
-# Configuration
-# ==========================================================
-
-# ----------------------------------------------------------
 # Plot generation / representation
-# ----------------------------------------------------------
+# ==========================================================
 
 CATEGORY: FieldCategory = "anomaly"
 PLOT_MLFC = True
 INCLUDE_CLIM_FC = True
 REGENERATE_PLOTS = True
 
-# ----------------------------------------------------------
+# ==========================================================
 # Ensemble representation
-# ----------------------------------------------------------
+# ==========================================================
 
 PLOT_ENS_MEAN = True
 PLOT_SINGLE_MEMBERS = True
@@ -77,9 +81,9 @@ SERIES_OFFSETS = {
     "Analysis": 6.0,
 }
 
-# ----------------------------------------------------------
+# ==========================================================
 # Plot settings
-# ----------------------------------------------------------
+# ==========================================================
 
 PLOT_TITLE = True
 PLOT_LABELS = True
@@ -88,9 +92,9 @@ LABEL_SIZE = None
 TICK_SIZE = None
 DPI = 300
 
-# ----------------------------------------------------------
+# ==========================================================
 # Rolling mean
-# ----------------------------------------------------------
+# ==========================================================
 
 # Number of samples
 ROLLING_MEAN_WINDOW: int | None = None
@@ -98,49 +102,56 @@ ROLLING_MEAN_WINDOW: int | None = None
 ROLLING_MEAN_CENTER = True
 ROLLING_MEAN_MIN_PERIODS = 1
 
-# ----------------------------------------------------------
+# ==========================================================
 # Data processing
-# ----------------------------------------------------------
+# ==========================================================
 
 INTERPOLATE: bool | None = None
 BUILD_ANALYSIS = True
 RECALCULATE_CLIMATOLOGY = False
 
-# ----------------------------------------------------------
+# ==========================================================
 # Climatology
-# ----------------------------------------------------------
+# ==========================================================
 
 CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
 # None -> use the experiment's climatological period
 # CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
+
 CLIM_ROLLING_WINDOW: int | None = None
 # CLIM_ROLLING_WINDOW = 31
 
-# ----------------------------------------------------------
+# ==========================================================
 # Time selection
-# ----------------------------------------------------------
+# ==========================================================
 
 TIME_RANGE: TimeRangeSplit | tuple[str, str] = (
     "test"
     # ("2025-02-01", "2025-02-28")
 )
 
-CLIM_TIME_RANGE: TimeRangeSplit | tuple[str, str] = "train"
-# CLIM_TIME_RANGE = "train_val"
+CLIM_TIME_RANGE: TimeRangeSplit | tuple[str, str] = (
+    "train" # seasonal
+    # "train_val" # weather
+)
+
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
 
 INFERENCE_PERIOD: TimeRangeSplit | tuple[str, str] | None = None
 
-# ----------------------------------------------------------
+# ==========================================================
 # Leadtime aggregation and selection
-# ----------------------------------------------------------
+# ==========================================================
 
 LEADTIME_AGG_MODE: LeadtimeAgg = "single"
 LEADTIMES: list[int] | None = None
 # LEADTIMES = [24, 48, 72]
 
-# ----------------------------------------------------------
+# ==========================================================
 # Spatial selection
-# ----------------------------------------------------------
+# ==========================================================
 
 LAT_RANGE: tuple[float, float] | None = None
 LON_RANGE: tuple[float, float] | None = None
@@ -311,6 +322,7 @@ def load_climatologies(
     lon_range: tuple[float, float] | None,
     interpolate: bool,
     include_mlfc: bool,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> FieldDatasets:
     fc, an, mlfc = calculate_save_and_subset_climatologies(
         s,
@@ -327,6 +339,7 @@ def load_climatologies(
         engine="zarr",
         build_analysis=BUILD_ANALYSIS,
         include_mlfc=include_mlfc,
+        climatology_times=climatology_times,
     )
 
     return {
@@ -677,8 +690,10 @@ def plot_timeseries(
     spatial_dims: tuple[str, str],
     realization_dim: str,
     valid_time_range: tuple[str, str],
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> int:
     fc = require_field(fields, "Forecast").sel({leadtime_dim: leadtime})
+
     label = safe_label(lead_label(fc, leadtime, leadtime_dim))
 
     rolling_label = (
@@ -693,13 +708,32 @@ def plot_timeseries(
         else ""
     )
 
-    out_file = (
+    output_dir = (
         s.plot_dir
         / "timeseries"
         / "fields"
         / CATEGORY
         / f"time_{safe_label(valid_time_range)}_loc_{location}"
         / LEADTIME_AGG_MODE
+    )
+
+    if CATEGORY in {"anomaly", "anomaly_error"} or INCLUDE_CLIM_FC:
+
+        clim_label = safe_label(
+            select_time_range(s, CLIM_TIME_RANGE)
+        )
+
+        clim_times_hash = initialization_times_hash(
+            climatology_times
+        )
+
+        if clim_times_hash is not None:
+            clim_label += f"_th{clim_times_hash}"
+
+        output_dir /= f"clim_{clim_label}"
+
+    out_file = (
+        output_dir
         / f"{s.var_fc}_lead_{label}_{CATEGORY}{rolling_filename}_timeseries.png"
     )
 
@@ -766,7 +800,11 @@ def plot_timeseries(
 # Experiment workflow
 # ==========================================================
 
-def plot_experiment(s: Settings) -> int:
+def plot_experiment(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> int:
     validate_leadtimes(s)
 
     valid_time_range, mlfc_path = resolve_data_selection(s)
@@ -830,6 +868,7 @@ def plot_experiment(s: Settings) -> int:
     climatologies = None
 
     if anomaly_category or INCLUDE_CLIM_FC:
+
         clim_datasets = load_climatologies(
             s,
             clim_period=clim_period,
@@ -837,6 +876,7 @@ def plot_experiment(s: Settings) -> int:
             lon_range=lon_range,
             interpolate=interpolate,
             include_mlfc=anomaly_category and fields["mlfc"] is not None,
+            climatology_times=climatology_times,
         )
 
         climatologies = get_field_arrays(
@@ -880,6 +920,7 @@ def plot_experiment(s: Settings) -> int:
                 spatial_dims=(lat_dim, lon_dim),
                 realization_dim=realization_dim,
                 valid_time_range=valid_time_range,
+                climatology_times=climatology_times,
             )
 
     return n_saved
@@ -891,12 +932,44 @@ def plot_experiment(s: Settings) -> int:
 
 def main() -> None:
     root, settings = get_selection()
-    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    print(
+        f"Found {len(settings)} matching "
+        f"experiment(s) in {root}"
+    )
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    anomaly_category = CATEGORY in {"anomaly", "anomaly_error"}
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if anomaly_category and PLOT_MLFC
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
 
     n_saved = 0
 
-    for s in settings:
-        n_saved += plot_experiment(s)
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
+        n_saved += plot_experiment(
+            s,
+            climatology_times=climatology_times,
+        )
 
     print(f"Done. Saved {n_saved} plots.")
 
