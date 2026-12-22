@@ -170,6 +170,310 @@ def resolve_inference_selection(
 
     return valid_time_range, mlfc_path
 
+# ==========================================================
+# Initialization timestamp selection
+# ==========================================================
+
+def filter_initialization_times(
+    times: pd.DatetimeIndex,
+    time_range: tuple[str, str] | None = None,
+) -> pd.DatetimeIndex:
+    if time_range is None:
+        return times
+
+    start, end = map(pd.Timestamp, time_range)
+
+    if end < start:
+        raise ValueError(f"Invalid time range: {time_range}")
+
+    # Date-only end bounds include the whole day,
+    # consistently with xarray time slicing.
+    if len(time_range[1]) == 10:
+        return times[
+            (times >= start)
+            & (times < end + pd.Timedelta(days=1))
+        ]
+
+    return times[
+        (times >= start)
+        & (times <= end)
+    ]
+
+
+def get_initialization_times(
+    s: Settings,
+    *,
+    splits: Sequence[Literal["train", "val", "test"]] | None = None,
+    time_range: TimeRange | None = None,
+    inference_period: TimeRange | None = None,
+    skip_incomplete: bool = True,
+) -> pd.DatetimeIndex | None:
+    """
+    Return initialization timestamps available in corrected forecast stores.
+
+    When splits are not specified, select the standard partitions
+    overlapping the requested time range.
+
+    Custom inference periods use the corresponding inference store
+    instead of the standard partition stores.
+    """
+
+    valid_time_range = (
+        select_time_range(s, time_range)
+        if time_range is not None
+        else None
+    )
+
+    inference_range = None
+
+    # ----------------------------------------------------------
+    # Select corrected forecast stores
+    # ----------------------------------------------------------
+
+    if inference_period is not None:
+
+        try:
+            inference_range, path = resolve_inference_selection(
+                s,
+                inference_period,
+                inference_period,
+            )
+
+        except FileNotFoundError as err:
+            if not skip_incomplete:
+                raise
+
+            print(
+                f"Skipping incomplete experiment "
+                f"{s.output_name}: {err}"
+            )
+            return None
+
+        if path is None:
+            raise RuntimeError(
+                "Inference selection did not resolve "
+                "a prediction store."
+            )
+
+        paths = [path]
+
+    else:
+
+        if splits is None:
+            splits = (
+                ("train", "val", "test")
+                if s.split_strategy == "explicit"
+                else ("train", "test")
+            )
+
+            if valid_time_range is not None:
+
+                requested_start, requested_end = map(
+                    pd.Timestamp,
+                    valid_time_range,
+                )
+
+                if len(valid_time_range[1]) == 10:
+                    requested_end += (
+                        pd.Timedelta(days=1)
+                        - pd.Timedelta(nanoseconds=1)
+                    )
+
+                selected_splits = []
+
+                for split in splits:
+
+                    if (
+                        split == "train"
+                        and s.split_strategy != "explicit"
+                    ):
+                        split_range = (
+                            s.train_start,
+                            s.val_end,
+                        )
+                    else:
+                        split_range = select_time_range(s, split)
+
+                    split_start, split_end = map(
+                        pd.Timestamp,
+                        split_range,
+                    )
+
+                    if len(split_range[1]) == 10:
+                        split_end += (
+                            pd.Timedelta(days=1)
+                            - pd.Timedelta(nanoseconds=1)
+                        )
+
+                    if (
+                        split_start <= requested_end
+                        and requested_start <= split_end
+                    ):
+                        selected_splits.append(split)
+
+                splits = tuple(selected_splits)
+
+        if (
+            not splits
+            or len(set(splits)) != len(splits)
+            or not set(splits) <= {"train", "val", "test"}
+        ):
+            raise ValueError(f"Invalid split range: {splits}")
+
+        paths = [
+            getattr(s, f"output_mlfc_{split}")
+            for split in splits
+        ]
+
+    # ----------------------------------------------------------
+    # Check store availability
+    # ----------------------------------------------------------
+
+    missing = [
+        str(path)
+        for path in paths
+        if not path.exists()
+    ]
+
+    if missing:
+        message = (
+            f"Incomplete experiment {s.output_name}: "
+            f"missing {', '.join(missing)}"
+        )
+
+        if not skip_incomplete:
+            raise FileNotFoundError(message)
+
+        print(f"Skipping {message}")
+        return None
+
+    # ----------------------------------------------------------
+    # Read and combine initialization timestamps
+    # ----------------------------------------------------------
+
+    available_times: pd.DatetimeIndex | None = None
+
+    for path in paths:
+
+        with xr.open_zarr(
+            path,
+            consolidated=False,
+        ) as ds:
+
+            time_dim = ds.earthml.guessed_dims.time
+
+            if time_dim is None or time_dim not in ds.indexes:
+                raise ValueError(
+                    f"Could not determine initialization "
+                    f"timestamps in {path}."
+                )
+
+            split_times = pd.DatetimeIndex(
+                ds.indexes[time_dim]
+            )
+
+        if not split_times.is_unique or split_times.hasnans:
+            raise ValueError(
+                f"Invalid initialization timestamps in {path}."
+            )
+
+        if available_times is None:
+            available_times = split_times
+
+        else:
+            overlap = available_times.intersection(split_times)
+
+            if len(overlap):
+                raise ValueError(
+                    f"Overlapping corrected forecast "
+                    f"timestamps in {path}."
+                )
+
+            available_times = available_times.union(split_times)
+
+    if available_times is None:
+        raise ValueError("No corrected forecast stores selected.")
+
+    # ----------------------------------------------------------
+    # Apply requested temporal coverage
+    # ----------------------------------------------------------
+
+    available_times = filter_initialization_times(
+        available_times,
+        inference_range,
+    )
+
+    available_times = filter_initialization_times(
+        available_times,
+        valid_time_range,
+    )
+
+    if available_times.empty:
+        raise ValueError(
+            f"No initialization timestamps for {s.output_name} "
+            "in the requested range."
+        )
+
+    return available_times.sort_values()
+
+
+def get_common_initialization_times(
+    settings: Sequence[Settings],
+    *,
+    splits: Sequence[Literal["train", "val", "test"]] | None = None,
+    time_range: TimeRange | None = None,
+    inference_period: TimeRange | None = None,
+    skip_incomplete: bool = True,
+    label: str = "initialization",
+) -> tuple[list[Settings], pd.DatetimeIndex | None]:
+    """
+    Determine the common initialization timestamps across experiments.
+
+    Return the available experiments and the intersection of their
+    corrected forecast timestamps.
+    """
+
+    available_settings = []
+    common_times: pd.DatetimeIndex | None = None
+
+    for s in settings:
+
+        times = get_initialization_times(
+            s,
+            splits=splits,
+            time_range=time_range,
+            inference_period=inference_period,
+            skip_incomplete=skip_incomplete,
+        )
+
+        if times is None:
+            continue
+
+        available_settings.append(s)
+
+        common_times = (
+            times
+            if common_times is None
+            else common_times.intersection(times)
+        )
+
+    if not available_settings:
+        return [], None
+
+    if common_times is None or common_times.empty:
+        raise ValueError(
+            f"No common {label} timestamps across experiments."
+        )
+
+    common_times = common_times.sort_values()
+
+    print(
+        f"Common {label} period: "
+        f"{common_times[0]} to {common_times[-1]} "
+        f"({len(common_times)} samples)"
+    )
+
+    return available_settings, common_times
 
 # ==========================================================
 # Dataset preparation helpers
@@ -404,6 +708,7 @@ def prepare_metric_datasets(
     recalculate_climatology: bool = False,
     models: Sequence[ModelName] = ("fc", "clim-fc", "mlfc"),
     evaluation_times: pd.Index | None = None,
+    climatology_times: pd.DatetimeIndex | None = None,
     align_to_mlfc: bool = True,
 ) -> MetricDatasets:
 
@@ -538,6 +843,7 @@ def prepare_metric_datasets(
                 interpolate=interpolate,
                 build_analysis=build_analysis,
                 include_mlfc="mlfc" in models,
+                climatology_times=climatology_times,
             )
         )
 
@@ -547,9 +853,7 @@ def prepare_metric_datasets(
         )
 
         if "mlfc" in models and mlfc_clim is None:
-            raise ValueError(
-                f"MLFC climatology unavailable for {s.output_name}."
-            )
+            raise ValueError(f"MLFC climatology unavailable for {s.output_name}")
 
     # ----------------------------------------------------------
     # Leadtime selection
