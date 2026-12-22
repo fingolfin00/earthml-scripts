@@ -7,8 +7,10 @@ configure_matplotlib()
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import xarray as xr
 from dask.diagnostics.progress import ProgressBar
+
 from earthml import ClimPeriod, Settings
 from earthml.metrics import (
     LeadtimeAgg,
@@ -18,7 +20,9 @@ from earthml.metrics import (
     is_power,
 )
 from earthml.plots import lead_label, safe_label
+
 from matplotlib.colors import LogNorm
+
 from metrics import (
     MetricDatasets,
     ModelName,
@@ -75,6 +79,11 @@ RECALCULATE_CLIMATOLOGY = False
 # ==========================================================
 
 CLIM_TIME_RANGE: TimeRange = "train"
+
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
 CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW = None
 # CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
@@ -425,6 +434,15 @@ def plot_power_metrics(
     if NEURAL_MEMBER is not None:
         suffix += f"_neural{NEURAL_MEMBER}"
 
+    clim_label = safe_label(datasets.clim_time_range)
+
+    clim_times_hash = initialization_times_hash(
+        datasets.climatology_times
+    )
+
+    if clim_times_hash is not None:
+        clim_label += f"_th{clim_times_hash}"
+
     for metric in metrics:
         missing = [
             model
@@ -476,6 +494,7 @@ def plot_power_metrics(
                     )
                     / metric
                     / LEADTIME_AGG_MODE
+                    / f"clim_{clim_label}"
                 )
 
                 if n_freq == 1:
@@ -532,7 +551,11 @@ def plot_power_metrics(
 # Experiment workflow
 # ==========================================================
 
-def plot_experiment(s: Settings) -> int:
+def plot_experiment(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> int:
     datasets = prepare_metric_datasets(
         s,
         time_range=TIME_RANGE,
@@ -547,6 +570,7 @@ def plot_experiment(s: Settings) -> int:
         build_analysis=BUILD_ANALYSIS,
         recalculate_climatology=RECALCULATE_CLIMATOLOGY,
         models=PLOT_MODELS,
+        climatology_times=climatology_times,
     )
 
     period_dim = f"{PERIOD_REFERENCE}_{datasets.clim_period.value}"
@@ -584,12 +608,42 @@ def main() -> None:
     validate_configuration()
 
     root, settings = get_selection()
-    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    print(
+        f"Found {len(settings)} matching "
+        f"experiment(s) in {root}"
+    )
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if "mlfc" in PLOT_MODELS
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
 
     saved = 0
 
-    for s in settings:
-        saved += plot_experiment(s)
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
+        saved += plot_experiment(
+            s,
+            climatology_times=climatology_times,
+        )
 
     print(f"Done. Saved {saved} plots.")
 
