@@ -11,6 +11,7 @@ configure_matplotlib()
 import numpy as np
 import pandas as pd
 import xarray as xr
+
 from earthml import (
     AggFieldName,
     ClimPeriod,
@@ -23,11 +24,19 @@ from earthml import (
     get_physical_anomaly_fields,
     get_physical_fields,
     kelvin_to_celsius,
+    select_time_range,
 )
 from earthml.base.fields import get_physical_climatological_baseline
 from earthml.plots import (
     VARIABLE_UNITS,
     plot_field_map,
+    safe_label,
+)
+
+from metrics import (
+    ClimatologyAlignment,
+    get_climatology_times,
+    initialization_times_hash,
 )
 
 # ==========================================================
@@ -105,10 +114,16 @@ PHYSICAL_ANOMALIES = False
 PHYSICAL_REALIZATION_MODE: Literal["member", "mean"] = "member"
 
 CLIM_TIME_RANGE: TimeRangeSplit | tuple[str, str] = "train"
-# CLIM_TIME_RANGE: TimeRangeSplit | tuple[str, str] = "train_val"
+# CLIM_TIME_RANGE = "train_val"
+
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
 CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
-# CLIM_PERIOD = None  # inherit the saved experiment's climatological period
+# CLIM_PERIOD = None
 # CLIM_PERIOD = ClimPeriod.HOUR
+
 CLIM_ROLLING_WINDOW: int | None = None
 
 # ----------------------------------------------------------
@@ -240,6 +255,8 @@ def get_selected_samples(
     s: Settings,
     normalized: bool,
     leadtime: int,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> SampleGroups:
     interpolate = (
         s.interpolate_analysis
@@ -271,6 +288,7 @@ def get_selected_samples(
         leadtime=leadtime,
         requested_times=requested_times,
         interpolate=interpolate,
+        climatology_times=climatology_times,
     )
 
 # ==========================================================
@@ -427,6 +445,8 @@ def get_physical_samples(
     leadtime: int,
     requested_times: pd.DatetimeIndex | None,
     interpolate: bool,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> SampleGroups:
     # ----------------------------------------------------------
     # Load physical fields
@@ -475,7 +495,7 @@ def get_physical_samples(
     zero_reference: xr.DataArray | None = None
 
     if PHYSICAL_ANOMALIES:
-        # Preserve the existing model-specific anomaly diagnostic.
+        # Preserve the existing model-specific anomaly diagnostic
         physical_fields = get_physical_anomaly_fields(
             s=s,
             fields=physical_fields,
@@ -485,7 +505,9 @@ def get_physical_samples(
             interpolate=interpolate,
             recalculate_climatology=False,
             build_analysis=BUILD_ANALYSIS,
+            climatology_times=climatology_times,
         )
+
         sample_groups = {"physical": []}
 
     else:
@@ -498,33 +520,55 @@ def get_physical_samples(
             interpolate=interpolate,
             recalculate_climatology=False,
             build_analysis=BUILD_ANALYSIS,
+            climatology_times=climatology_times,
         )
+
         sample_groups = {
             "common": [],
             "vs_original": [],
             "vs_climatological": [],
         }
+
         if PLOT_CLIMATOLOGICAL_DECOMPOSITION:
             sample_groups["decomposition"] = []
 
         if PLOT_ZERO_CORRECTION_BASELINE:
-            anomaly_mode = s.target_mode in {
-                "anomaly", "anomaly_residual", "anomaly_residual_realization",
-            }
-            if anomaly_mode and (
-                CLIM_TIME_RANGE != "train"
-                or clim_period != s.clim_period
-                or CLIM_ROLLING_WINDOW is not None
-            ):
-                raise ValueError(
-                    "Physical zero-correction in anomaly modes requires "
-                    "the training climatology: CLIM_TIME_RANGE='train', "
-                    "CLIM_PERIOD=s.clim_period (or None), CLIM_ROLLING_WINDOW=None."
-                )
 
-            zero_reference = (
-                climatological if anomaly_mode else physical_fields.input
-            )
+            anomaly_mode = s.target_mode in {
+                "anomaly",
+                "anomaly_residual",
+                "anomaly_residual_realization",
+            }
+
+            # ----------------------------------------------------------
+            # Training-space zero-correction reference
+            # ----------------------------------------------------------
+
+            if anomaly_mode:
+
+                if (
+                    CLIM_TIME_RANGE == "train"
+                    and clim_period == s.clim_period
+                    and CLIM_ROLLING_WINDOW is None
+                    and climatology_times is None
+                ):
+                    zero_reference = climatological
+
+                else:
+                    zero_reference = get_physical_climatological_baseline(
+                        s=s,
+                        fields=physical_fields,
+                        clim_time_range="train",
+                        clim_period=s.clim_period,
+                        clim_rolling_window=None,
+                        interpolate=interpolate,
+                        recalculate_climatology=False,
+                        build_analysis=BUILD_ANALYSIS,
+                    )
+
+            else:
+                zero_reference = physical_fields.input
+
             # Deterministic residual targets reconstruct around the ensemble
             # mean even when the network predicts from individual members.
             if (
@@ -532,12 +576,18 @@ def get_physical_samples(
                 or s.input_realization_avg
                 or (
                     physical_fields.corrected is not None
-                    and physical_fields.corrected.sizes.get("realization", 1) == 1
+                    and physical_fields.corrected.sizes.get(
+                        "realization", 1
+                    ) == 1
                 )
             ) and "realization" in zero_reference.dims:
+
                 zero_reference = zero_reference.mean(
-                    "realization", skipna=True, keep_attrs=True,
+                    "realization",
+                    skipna=True,
+                    keep_attrs=True,
                 )
+
             sample_groups["vs_zero_correction"] = []
 
     # ----------------------------------------------------------
@@ -548,7 +598,7 @@ def get_physical_samples(
     n_per_init = int(physical_fields.input.sizes.get(realization_dim, 1))
 
     if PHYSICAL_REALIZATION_MODE == "mean":
-        # SAMPLE_WITHIN_INIT is deliberately ignored in ensemble-mean mode.
+        # SAMPLE_WITHIN_INIT is deliberately ignored in ensemble-mean mode
         sample_indices = (0,)
         print("Physical realization mode: ensemble mean")
     else:
@@ -559,11 +609,13 @@ def get_physical_samples(
                 f"SAMPLE_WITHIN_INIT={SAMPLE_WITHIN_INIT} outside "
                 f"[0, {n_per_init - 1}]"
             )
+
         sample_indices = (
             range(n_per_init)
             if SAMPLE_WITHIN_INIT is None
             else (SAMPLE_WITHIN_INIT,)
         )
+
         if (
             n_per_init > 1
             and physical_fields.corrected is not None
@@ -588,7 +640,7 @@ def get_physical_samples(
                 raise ValueError("Select NEURAL_MEMBER explicitly for physical fields")
             da = da.sel(neural_member=NEURAL_MEMBER, drop=True)
 
-        # Select by coordinates, not by offsets into potentially different time axes.
+        # Select by coordinates, not by offsets into potentially different time axes
         indexers = {
             dim: value
             for dim, value in ((time_dim, init_time), (leadtime_dim, leadtime))
@@ -953,6 +1005,7 @@ def get_field_map_dir(
     normalized: bool,
     leadtime: int,
     group: str,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> Path:
     if normalized:
         space = f"normalized_{NORMALIZED_SOURCE}"
@@ -971,8 +1024,23 @@ def get_field_map_dir(
         / f"leadtime_{leadtime}"
     )
 
+    if not normalized:
+
+        clim_label = safe_label(
+            select_time_range(s, CLIM_TIME_RANGE)
+        )
+
+        clim_times_hash = initialization_times_hash(
+            climatology_times
+        )
+
+        if clim_times_hash is not None:
+            clim_label += f"_th{clim_times_hash}"
+
+        output_dir /= f"clim_{clim_label}"
+
     if group != "physical":
-        output_dir = output_dir / group
+        output_dir /= group
 
     return output_dir
 
@@ -1034,6 +1102,8 @@ def plot_fields(
     plot_names: tuple[FieldName, ...],
     shared_limits: dict[FieldLimitKey, tuple[float, float]],
     aliases: dict[str, str] | None = None,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> int:
     aliases = aliases or {}
     scales = PLOT_SCALES["normalized" if normalized else "physical"]
@@ -1043,6 +1113,7 @@ def plot_fields(
         normalized=normalized,
         leadtime=leadtime,
         group=group,
+        climatology_times=climatology_times,
     )
 
     saved = 0
@@ -1139,6 +1210,8 @@ def plot_aggregated(
     leadtime: int,
     selected_samples: list[SelectedSample],
     group: str,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> int:
     if not selected_samples:
         return 0
@@ -1167,6 +1240,7 @@ def plot_aggregated(
             normalized=normalized,
             leadtime=leadtime,
             group=group,
+            climatology_times=climatology_times,
         )
         / "aggregated"
         / f"{first_init}_{last_init}"
@@ -1308,11 +1382,38 @@ def get_plot_groups(sample_groups: SampleGroups) -> PlotGroups:
 
 def main() -> None:
     root, settings = get_selection()
-    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    print(
+        f"Found {len(settings)} matching "
+        f"experiment(s) in {root}"
+    )
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if not NORMALIZED
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
 
     n_saved = 0
 
-    for s in settings:
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
         leadtimes = (
             [int(x) for x in s.leadtimes]
             if LEADTIMES is None
@@ -1340,6 +1441,7 @@ def main() -> None:
                 s=s,
                 normalized=NORMALIZED,
                 leadtime=leadtime,
+                climatology_times=climatology_times,
             )
 
             if not any(sample_groups.values()):
@@ -1375,10 +1477,11 @@ def main() -> None:
                     plot_names=plot_names,
                     shared_limits=shared_limits,
                     aliases=aliases,
+                    climatology_times=climatology_times,
                 )
 
-                # Aggregate only corrections relative to a reference.
-                # Common fields and decomposition have no aggregate products.
+                # Aggregate only corrections relative to a reference
+                # Common fields and decomposition have no aggregate products
                 if group not in {"common", "decomposition"}:
                     n_saved += plot_aggregated(
                         s=s,
@@ -1386,6 +1489,7 @@ def main() -> None:
                         leadtime=leadtime,
                         selected_samples=samples,
                         group=group,
+                        climatology_times=climatology_times,
                     )
 
     print(f"Done. Saved {n_saved} map(s).")
