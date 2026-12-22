@@ -43,9 +43,9 @@ from metrics import (
     ModelComparison,
     ModelName,
     TimeRange,
+    get_common_initialization_times,
     get_required_models,
     prepare_metric_datasets,
-    resolve_inference_selection,
 )
 
 # ==========================================================
@@ -680,10 +680,12 @@ COMBINED_EXPERIMENT_AXIS_SORT_NUMERIC = False
 COMBINED_EXPERIMENT_AXIS_CONNECT = True
 
 # None -> use comparison_name with underscores replaced by spaces
+COMBINED_EXPERIMENT_AXIS_LABEL = None
+# COMBINED_EXPERIMENT_AXIS_LABEL = "Encodings"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Training samples"
 # COMBINED_EXPERIMENT_AXIS_LABEL = "Target modes"
-COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
-# COMBINED_EXPERIMENT_AXIS_LABEL = None
+# COMBINED_EXPERIMENT_AXIS_LABEL = "Normalization modes"
+
 COMBINED_EXPERIMENT_AXIS_TICK_ROTATION = 45
 
 IMPROVEMENT_UNITS = {
@@ -897,113 +899,6 @@ def get_requested_periods(clim_period: ClimPeriod) -> tuple[str, ...]:
     return tuple(periods)
 
 # ==========================================================
-# Evaluation timestamp selection
-# ==========================================================
-
-def filter_evaluation_times(
-    times: pd.DatetimeIndex,
-    time_range: tuple[str, str] | None,
-) -> pd.DatetimeIndex:
-    if time_range is None:
-        return times
-
-    start, end = map(pd.Timestamp, time_range)
-    if end < start:
-        raise ValueError(f"Invalid time range: {time_range}")
-
-    # Date-only end bounds include the whole day, like xarray time slicing.
-    if len(time_range[1]) == 10:
-        return times[(times >= start) & (times < end + pd.Timedelta(days=1))]
-
-    return times[(times >= start) & (times <= end)]
-
-
-def get_evaluation_times(s: Settings) -> pd.DatetimeIndex | None:
-    if INFERENCE_PERIOD is None:
-        paths = [getattr(s, f"output_mlfc_{split}") for split in SPLIT_RANGE]
-        inference_range = None
-    else:
-        try:
-            inference_range, path = resolve_inference_selection(
-                s,
-                INFERENCE_PERIOD,
-                INFERENCE_PERIOD,
-            )
-        except FileNotFoundError as err:
-            print(f"Skipping incomplete experiment {s.output_name}: {err}")
-            return None
-        if path is None:
-            raise RuntimeError("Inference selection did not resolve a prediction store.")
-        paths = [path]
-
-    missing = [str(path) for path in paths if not path.exists()]
-    if missing:
-        print(
-            f"Skipping incomplete experiment {s.output_name}: "
-            f"missing {', '.join(missing)}"
-        )
-        return None
-
-    available_times: pd.DatetimeIndex | None = None
-    for path in paths:
-        with xr.open_zarr(path, consolidated=False) as ds:
-            split_times = pd.DatetimeIndex(ds.indexes["time"])
-
-        if not split_times.is_unique or split_times.hasnans:
-            raise ValueError(f"Invalid evaluation timestamps in {path}.")
-
-        if available_times is not None:
-            overlap = available_times.intersection(split_times)
-            if len(overlap):
-                raise ValueError(f"Overlapping corrected forecast timestamps in {path}.")
-            available_times = available_times.union(split_times)
-        else:
-            available_times = split_times
-
-    if available_times is None:
-        raise ValueError("No corrected forecast stores selected.")
-
-    available_times = filter_evaluation_times(available_times, inference_range)
-    available_times = filter_evaluation_times(available_times, TIME_RANGE)
-    if available_times.empty:
-        raise ValueError(f"No evaluation timestamps for {s.output_name} in the requested range.")
-
-    return available_times.sort_values()
-
-
-def get_common_evaluation_times(
-    settings: Sequence[Settings],
-) -> tuple[list[Settings], pd.DatetimeIndex | None]:
-    if INFERENCE_PERIOD is None and (
-        not SPLIT_RANGE
-        or len(set(SPLIT_RANGE)) != len(SPLIT_RANGE)
-        or not set(SPLIT_RANGE) <= {"train", "val", "test"}
-    ):
-        raise ValueError(f"Invalid split range: {SPLIT_RANGE}")
-
-    available_settings = []
-    common_times = None
-    for s in settings:
-        times = get_evaluation_times(s)
-        if times is None:
-            continue
-        available_settings.append(s)
-        common_times = times if common_times is None else common_times.intersection(times)
-
-    if not available_settings:
-        return [], None
-
-    if common_times is None or common_times.empty:
-        raise ValueError("No common evaluation timestamps across experiments.")
-
-    common_times = common_times.sort_values()
-    print(
-        f"Common evaluation period: {common_times[0]} to {common_times[-1]} "
-        f"({len(common_times)} samples)"
-    )
-    return available_settings, common_times
-
-# ==========================================================
 # Profile calculation
 # ==========================================================
 
@@ -1105,28 +1000,29 @@ def prepare_profiles(
     s: Settings,
     *,
     common_times: pd.DatetimeIndex,
+    climatology_times: pd.DatetimeIndex,
     metrics: Sequence[str],
     models: Sequence[ModelName],
 ) -> ProfileData:
     clim_period = s.clim_period if CLIM_PERIOD is None else CLIM_PERIOD
     clim_period = ClimPeriod(clim_period)
+
     if PERIOD_REFERENCE == "valid" and LEADTIME_AGG_MODE == "aggregated":
-        raise ValueError(
-            "Valid-time grouping requires 'single' or 'seasonal_window' leadtime aggregation."
-        )
+        raise ValueError("Valid-time grouping requires 'single' or 'seasonal_window' leadtime aggregation")
     if LEADTIME_AGG_MODE != "single" and not s.seasonal_leadtime_windows:
         raise ValueError(f"No seasonal leadtime windows for {s.output_name}.")
 
-    # Keep date-only display ranges for the existing renderer and filenames.
+    # Keep date-only display ranges for the existing renderer and filenames
     valid_time_range = (
         common_times[0].strftime("%Y-%m-%d"),
         common_times[-1].strftime("%Y-%m-%d"),
     )
     # The inference selector validates the full store interval; the explicit
-    # common timestamp index then restricts all datasets to the same samples.
+    # common timestamp index then restricts all datasets to the same samples
     loading_time_range = (
         INFERENCE_PERIOD if INFERENCE_PERIOD is not None else valid_time_range
     )
+
     datasets = prepare_metric_datasets(
         s,
         time_range=loading_time_range,
@@ -1142,8 +1038,10 @@ def prepare_profiles(
         recalculate_climatology=RECALCULATE_CLIMATOLOGY,
         models=models,
         evaluation_times=common_times,
+        climatology_times=climatology_times,
         align_to_mlfc=True,
     )
+
     context = ProfileContext(
         time_range=valid_time_range,
         lat_range=tuple(datasets.lat_range) if datasets.lat_range is not None else None,
@@ -1164,6 +1062,7 @@ def prepare_profiles(
         metrics=metrics,
         context=context,
     )
+
     return ProfileData(
         s=s,
         context=context,
@@ -3650,24 +3549,58 @@ def main() -> None:
         PLOT_INDIVIDUAL_LEADTIME_PROFILES
         or PLOT_INDIVIDUAL_CLIMATOLOGICAL_PROFILES
     )
+
     plot_combined_variables = (
         PLOT_COMBINED_VARIABLE_LEADTIME_PROFILES
         or PLOT_COMBINED_VARIABLE_CLIMATOLOGICAL_PROFILES
     )
+
     plot_combined_experiments = (
         PLOT_COMBINED_EXPERIMENT_LEADTIME_PROFILES
         or PLOT_COMBINED_EXPERIMENT_CLIMATOLOGICAL_PROFILES
         or PLOT_COMBINED_EXPERIMENT_AXIS_PROFILES
     )
+
     if not (plot_individual or plot_combined_variables or plot_combined_experiments):
-        raise ValueError("No profile plot types enabled.")
+        raise ValueError("No profile plot types enabled")
 
     root, settings = get_selection()
-    settings, common_times = get_common_evaluation_times(settings)
+
+    # ----------------------------------------------------------
+    # Common evaluation timestamps
+    # ----------------------------------------------------------
+
+    settings, common_times = get_common_initialization_times(
+        settings,
+        splits=SPLIT_RANGE,
+        time_range=TIME_RANGE,
+        inference_period=INFERENCE_PERIOD,
+        skip_incomplete=True,
+        label="evaluation",
+    )
+
     if not settings or common_times is None:
-        print("No completed experiments available.")
+        print("No completed experiments available")
         return
-    print(f"Found {len(settings)} matching completed experiment(s) in {root}")
+
+    # ----------------------------------------------------------
+    # Common climatology timestamps
+    # ----------------------------------------------------------
+
+    _, climatology_times = get_common_initialization_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        skip_incomplete=False,
+        label="climatology",
+    )
+
+    if climatology_times is None:
+        raise ValueError("No common climatology timestamps available.")
+
+    print(
+        f"Found {len(settings)} matching "
+        f"completed experiment(s) in {root}"
+    )
 
     plot_kwargs, profile_kwargs, combined_profile_kwargs = get_profile_kwargs()
     comparison_name = COMPARISON_NAME if COMPARISON_NAME is not None else root.name
@@ -3692,22 +3625,28 @@ def main() -> None:
         data = prepare_profiles(
             s,
             common_times=common_times,
+            climatology_times=climatology_times,
             metrics=metrics_to_compute,
             models=models,
         )
+
         if not data.metrics:
             print(f"No metrics available for {s.output_name}")
             continue
+
         if plot_individual:
             n += plot_individual_profiles(data, profile_kwargs)
+
         if plot_combined_variables:
             accumulate_combined_variables(data, variable_groups)
+
         if plot_combined_experiments and "mlfc" in data.metrics:
             key = (s.var_fc, s.region_name, data.context.group_key())
             experiment_groups[key].append(data)
 
     if plot_combined_variables:
         n += plot_combined_variable_profiles(variable_groups, combined_profile_kwargs)
+
     if plot_combined_experiments and style is not None:
         n += plot_combined_experiment_profiles(
             experiment_groups,
@@ -3727,7 +3666,7 @@ def get_period_profile_label(
     period_reference: str,
     clim_period: ClimPeriod,
 ) -> str:
-    """Return a human-readable x-axis label for climatological profiles."""
+    """Return a human-readable x-axis label for climatological profiles"""
     reference_label = {
         "init": "Initialization",
         "valid": "Valid",
