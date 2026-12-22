@@ -12,27 +12,31 @@ configure_matplotlib()
 
 import pandas as pd
 import xarray as xr
+
 from earthml import ClimPeriod, Settings
-from earthml.base.datasets import select_time_range
 from earthml.metrics import (
     STD_REFERENCE_METRICS,
     ImprovementUnit,
     LeadtimeAgg,
     is_deterministic,
     metric_improved_indicator,
+    get_initialization_times,
 )
 from earthml.plots import lead_label, plot_metric_timeseries, safe_label
 from earthml.plots.utils import get_improvement_unit_from_model
+
 from metrics import (
+    ClimatologyAlignment,
     MetricDatasets,
     ModelComparison,
     ModelName,
     TimeRange,
     calculate_metric_comparisons,
     calculate_model_metrics,
+    get_climatology_times,
     get_required_models,
+    initialization_times_hash,
     prepare_metric_datasets,
-    resolve_inference_selection,
 )
 from spatial import subset_spatial_region
 
@@ -203,6 +207,10 @@ TIME_RANGE: TimeRange = "test"
 CLIM_TIME_RANGE: TimeRange = "train"
 # CLIM_TIME_RANGE = "train_val"
 
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
 INFERENCE_PERIOD: TimeRange | None = None
 
 PERIODS_REQUESTED = ["all"]
@@ -349,43 +357,6 @@ def validate_plot_configuration() -> None:
         1 <= ROLLING_MEAN_MIN_PERIODS <= ROLLING_MEAN_WINDOW
     ):
         raise ValueError("Invalid rolling window/min_periods configuration.")
-
-
-def missing_corrected_paths(s: Settings) -> list[Path]:
-    """Identify missing prediction stores for the requested evaluation range."""
-
-    if INFERENCE_PERIOD is not None:
-        # The shared helper also validates the requested inference range.
-        try:
-            resolve_inference_selection(s, TIME_RANGE, INFERENCE_PERIOD)
-        except FileNotFoundError:
-            start, end = select_time_range(s, INFERENCE_PERIOD)
-            return [s.exp_dir / "inference" / f"{start}_{end}" / "test_corrected.zarr"]
-        return []
-
-    if TIME_RANGE in ("train", "val", "test"):
-        splits = (TIME_RANGE,)
-
-    elif TIME_RANGE == "train_val":
-        splits = ("train", "val")
-
-    elif TIME_RANGE == "full":
-        splits = ("train", "val", "test")
-
-    else:
-        start, end = map(pd.Timestamp, select_time_range(s, TIME_RANGE))
-        splits = tuple(
-            split
-            for split in ("train", "val", "test")
-            if pd.Timestamp(getattr(s, f"{split}_start")) <= end
-            and pd.Timestamp(getattr(s, f"{split}_end")) >= start
-        )
-
-    return [
-        path
-        for split in splits
-        if not (path := getattr(s, f"output_mlfc_{split}")).exists()
-    ]
 
 # ==========================================================
 # Dataset preparation
@@ -651,6 +622,17 @@ def get_output_dir(
     else:
         root = root / "comparisons" / safe_label(comparison_model)
 
+    clim_label = safe_label(
+        datasets.clim_time_range
+    )
+
+    clim_times_hash = initialization_times_hash(
+        datasets.climatology_times
+    )
+
+    if clim_times_hash is not None:
+        clim_label += f"_th{clim_times_hash}"
+
     return (
         root
         / safe_label(period_dim)
@@ -658,6 +640,7 @@ def get_output_dir(
         / f"time_{safe_label(datasets.time_range)}_loc_{safe_label(location)}"
         / metric
         / LEADTIME_AGG_MODE
+        / f"clim_{clim_label}"
     )
 
 
@@ -883,23 +866,15 @@ def plot_improvement_timeseries(
 # Experiment workflow
 # ==========================================================
 
-def plot_experiment(s: Settings) -> int:
+def plot_experiment(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> int:
     required_models = get_required_models(
         PLOT_MODELS if PLOT_ABSOLUTE_TIMESERIES else (),
         MODEL_COMPARISONS if PLOT_IMPROVEMENT_TIMESERIES else (),
     )
-
-    if "mlfc" in required_models:
-        missing_paths = missing_corrected_paths(s)
-        if missing_paths:
-            message = (
-                f"Incomplete experiment {s.output_name}: "
-                f"missing {', '.join(path.name for path in missing_paths)}"
-            )
-            if SKIP_INCOMPLETE_EXPERIMENTS:
-                print(f"Skipping {message}")
-                return 0
-            raise FileNotFoundError(message)
 
     if LEADTIME_AGG_MODE != "single" and not s.seasonal_leadtime_windows:
         raise ValueError(f"No seasonal leadtime windows for {s.output_name}.")
@@ -916,6 +891,7 @@ def plot_experiment(s: Settings) -> int:
         build_analysis=BUILD_ANALYSIS,
         recalculate_climatology=RECALCULATE_CLIMATOLOGY,
         models=required_models,
+        climatology_times=climatology_times,
         align_to_mlfc=True,
     )
 
@@ -1014,12 +990,80 @@ def plot_experiment(s: Settings) -> int:
 
 def main() -> None:
     validate_plot_configuration()
+
     root, settings = get_selection()
-    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    required_models = get_required_models(
+        PLOT_MODELS if PLOT_ABSOLUTE_TIMESERIES else (),
+        MODEL_COMPARISONS if PLOT_IMPROVEMENT_TIMESERIES else (),
+    )
+
+    # ----------------------------------------------------------
+    # Check evaluation data availability
+    # ----------------------------------------------------------
+
+    if "mlfc" in required_models:
+
+        available_settings = []
+
+        for s in settings:
+
+            times = get_initialization_times(
+                s,
+                time_range=(
+                    INFERENCE_PERIOD
+                    if INFERENCE_PERIOD is not None
+                    and TIME_RANGE in ("test", "full")
+                    else TIME_RANGE
+                ),
+                inference_period=INFERENCE_PERIOD,
+                skip_incomplete=SKIP_INCOMPLETE_EXPERIMENTS,
+            )
+
+            if times is not None:
+                available_settings.append(s)
+
+        settings = available_settings
+
+    if not settings:
+        print("No completed experiments available.")
+        return
+
+    print(
+        f"Found {len(settings)} matching "
+        f"experiment(s) in {root}"
+    )
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if "mlfc" in required_models
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
 
     saved = 0
-    for s in settings:
-        saved += plot_experiment(s)
+
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
+        saved += plot_experiment(
+            s,
+            climatology_times=climatology_times,
+        )
 
     print(f"Done. Saved {saved} plots.")
 
