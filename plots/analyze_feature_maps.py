@@ -1,5 +1,6 @@
 import math
 import re
+
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
@@ -13,11 +14,15 @@ from selection import (
 configure_matplotlib()
 
 import matplotlib.pyplot as plt
+
 import numpy as np
 import pandas as pd
+
 import torch
 import torch.nn.functional as F
+
 import xarray as xr
+
 from earthml import (
     ClimPeriod,
     Settings,
@@ -32,11 +37,16 @@ from earthml.metrics import (
     is_deterministic,
     is_probabilistic,
 )
+from earthml.plots import safe_label
+
 from scipy.stats import spearmanr
 
 from metrics import (
+    ClimatologyAlignment,
     TimeRange,
     calculate_model_metrics,
+    get_climatology_times,
+    initialization_times_hash,
     prepare_metric_datasets,
 )
 
@@ -126,6 +136,10 @@ SCATTER_Y_TARGETS = (
 METRIC_PERIOD_REFERENCE: PeriodReference = "init"
 METRIC_CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
 METRIC_CLIM_TIME_RANGE: TimeRange = "train_val"
+
+METRIC_CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# METRIC_CLIMATOLOGY_ALIGNMENT = "experiment"
+# METRIC_CLIMATOLOGY_ALIGNMENT = "strict"
 
 METRIC_INTERPOLATE_ANALYSIS: bool | None = None
 METRIC_OROGRAPHY_PATH: Path | None = OROGRAPHY_PATH
@@ -2981,16 +2995,11 @@ def _metric_time_series(da: xr.DataArray, name: str) -> pd.DataFrame:
     return frame
 
 
-def _resolve_metric_clim_range(s) -> tuple[str, str]:
-    lookup = {
-        "train": (s.train_start, s.train_end),
-        "val": (s.val_start, s.val_end),
-        "test": (s.test_start, s.test_end),
-        "train_val": (s.train_start, s.val_end),
-        "full": (s.train_start, s.test_end),
-    }
-
-    return lookup[METRIC_CLIM_TIME_RANGE]
+def requires_library_metrics() -> bool:
+    return ANALYZE_LIBRARY_METRICS and (
+        ANALYZE_SPATIAL_SUMMARY_SCATTERS
+        or ANALYZE_CHANNEL_PARTICIPATION
+    )
 
 
 def calculate_library_metric_table(
@@ -2998,17 +3007,12 @@ def calculate_library_metric_table(
     inference_start: str,
     inference_end: str,
     init_times: Sequence[str],
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> pd.DataFrame:
     """Calculate physical-space metrics at saved feature initializations."""
 
-    if (
-        not ANALYZE_LIBRARY_METRICS
-        or not init_times
-        or not (
-            ANALYZE_SPATIAL_SUMMARY_SCATTERS
-            or ANALYZE_CHANNEL_PARTICIPATION
-        )
-    ):
+    if not requires_library_metrics() or not init_times:
         return pd.DataFrame()
 
     if not SCATTER_Y_TARGETS:
@@ -3104,6 +3108,7 @@ def calculate_library_metric_table(
         load_climatologies=METRIC_LOAD_CLIMATOLOGIES,
         models=("fc", "mlfc"),
         evaluation_times=times,
+        climatology_times=climatology_times,
     )
 
     period_dim = (
@@ -3258,6 +3263,34 @@ def calculate_library_metric_table(
     return result
 
 
+def get_metric_output_dir(
+    s: Settings,
+    base_output: Path,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> Path:
+    if not (
+        requires_library_metrics()
+        and METRIC_LOAD_CLIMATOLOGIES
+    ):
+        return base_output
+
+    clim_label = safe_label(
+        select_time_range(s, METRIC_CLIM_TIME_RANGE)
+    )
+
+    clim_label += f"_{METRIC_CLIM_PERIOD.value}"
+
+    clim_times_hash = initialization_times_hash(
+        climatology_times
+    )
+
+    if clim_times_hash is not None:
+        clim_label += f"_th{clim_times_hash}"
+
+    return base_output / f"clim_{clim_label}"
+
+
 def main() -> None:
     root, settings = get_selection()
 
@@ -3273,7 +3306,31 @@ def main() -> None:
         ANALYZE_SPATIAL_SUMMARY_SCATTERS,
     ))
 
-    for s in settings:
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=METRIC_CLIM_TIME_RANGE,
+        alignment=(
+            METRIC_CLIMATOLOGY_ALIGNMENT
+            if requires_library_metrics()
+            and METRIC_LOAD_CLIMATOLOGIES
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Independent sample analysis
+    # ----------------------------------------------------------
+
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
         if not (
             run_independent_analysis
             or PLOT_KERNEL_WEIGHTS
@@ -3299,6 +3356,12 @@ def main() -> None:
             / f"leadtime_{LEADTIME}"
         )
 
+        metric_output = get_metric_output_dir(
+            s,
+            base_output,
+            climatology_times=climatology_times,
+        )
+
         if PLOT_KERNEL_WEIGHTS:
             plot_kernel_weights(
                 feature_root / "kernels.pt",
@@ -3319,12 +3382,25 @@ def main() -> None:
             start,
             end,
             [case["init_time"] for case in cases],
+            climatology_times=climatology_times,
         )
 
         if not metric_df.empty:
-            base_output.mkdir(parents=True, exist_ok=True)
-            metric_df.to_csv(base_output / "earthml_metric_timeseries.csv", index=False)
-            print(f"Computed EarthML metric values for {len(metric_df)} selected initializations")
+
+            metric_output.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+
+            metric_df.to_csv(
+                metric_output / "earthml_metric_timeseries.csv",
+                index=False,
+            )
+
+            print(
+                f"Computed EarthML metric values for "
+                f"{len(metric_df)} selected initializations"
+            )
 
         manifest = []
         participation_rows = []
@@ -3343,6 +3419,7 @@ def main() -> None:
 
             for index in indices:
                 sample = load_feature_sample(feature_root, init_time, index)
+
                 output_dir = (
                     base_output
                     / "single_samples"
@@ -3353,19 +3430,26 @@ def main() -> None:
 
                 if PLOT_GEO_COORDS and "longitudes" not in sample:
                     print("WARNING: longitude data missing; using grid indices")
+
                 if ANALYZE_SPATIAL_SUMMARY_SCATTERS:
                     collect_spatial_summary_scalars(sample, case, index, spatial_summary_rows)
+
                 if PLOT_BATCH_SUMMARY_PANELS:
                     collect_batch_panel_maps(sample, case, index, batch_panel_maps)
+
                 if ANALYZE_FEATURE_MAPS:
                     analyze_single_sample_feature_maps(sample, output_dir / "feature_maps")
+
                 if ANALYZE_CBAM:
                     analyze_single_sample_cbam(sample, output_dir / "cbam")
+
                 if ANALYZE_LAYER_STATISTICS:
                     analyze_single_sample_layer_statistics(sample, output_dir / "layer_statistics")
+
                 if ANALYZE_CHANNEL_PARTICIPATION:
                     for layer in PARTICIPATION_LAYERS:
                         feature = sample["features"].get(layer)
+
                         if feature is None:
                             print(f"WARNING: missing participation layer {layer!r} in {label}")
                             continue
@@ -3410,11 +3494,24 @@ def main() -> None:
         print(f"Completed {len(manifest)} independent sample analyses")
 
         if ANALYZE_CHANNEL_PARTICIPATION:
-            save_participation_analysis(participation_rows, base_output / "channel_participation", metric_df)
+            save_participation_analysis(
+                participation_rows,
+                metric_output / "channel_participation",
+                metric_df,
+            )
+
         if ANALYZE_SPATIAL_SUMMARY_SCATTERS:
-            save_spatial_summary_scatters(spatial_summary_rows, base_output / "spatial_summary_scatter", metric_df)
+            save_spatial_summary_scatters(
+                spatial_summary_rows,
+                metric_output / "spatial_summary_scatter",
+                metric_df,
+            )
+
         if PLOT_BATCH_SUMMARY_PANELS:
-            plot_batch_summary_panels(batch_panel_maps, base_output / "batch_summary_panels")
+            plot_batch_summary_panels(
+                batch_panel_maps,
+                base_output / "batch_summary_panels",
+            )
 
     # ------------------------------------------------------
     # Pairwise sample comparisons
