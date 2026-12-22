@@ -6,14 +6,19 @@ configure_matplotlib()
 
 import pandas as pd
 import xarray as xr
+
 from earthml import ClimPeriod, Settings
 from earthml.metrics import LeadtimeAgg, PeriodReference
 from earthml.plots import lead_label, plot_rank_histogram, safe_label
+
 from metrics import (
+    ClimatologyAlignment,
     MetricDatasets,
     ModelName,
     TimeRange,
     calculate_model_metrics,
+    get_climatology_times,
+    initialization_times_hash,
     prepare_metric_datasets,
 )
 
@@ -53,6 +58,11 @@ RECALCULATE_CLIMATOLOGY = False
 # ==========================================================
 
 CLIM_TIME_RANGE: TimeRange = "train_val"
+
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
 CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW = None
 # CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
@@ -111,6 +121,13 @@ LON_RANGE: tuple[float, float] | None = None
 # ==========================================================
 # Validation and selection
 # ==========================================================
+
+def requires_climatologies() -> bool:
+    return (
+        "rank_histogram_anom" in METRICS
+        or "clim-fc" in PLOT_MODELS
+    )
+
 
 def validate_configuration() -> None:
     if not PLOT_MODELS or len(set(PLOT_MODELS)) != len(PLOT_MODELS):
@@ -173,6 +190,15 @@ def plot_histograms(
 ) -> int:
     saved = 0
 
+    clim_label = safe_label(datasets.clim_time_range)
+
+    clim_times_hash = initialization_times_hash(
+        datasets.climatology_times
+    )
+
+    if clim_times_hash is not None:
+        clim_label += f"_th{clim_times_hash}"
+
     for metric in METRICS:
         available_models = [
             model
@@ -207,6 +233,12 @@ def plot_histograms(
                     / metric
                     / LEADTIME_AGG_MODE
                 )
+
+                if (
+                    metric == "rank_histogram_anom"
+                    or "clim-fc" in PLOT_MODELS
+                ):
+                    common_path /= f"clim_{clim_label}"
 
                 member_suffix = (
                     f"_neural{NEURAL_MEMBER}"
@@ -269,10 +301,15 @@ def plot_histograms(
 # Experiment workflow
 # ==========================================================
 
-def plot_experiment(s: Settings) -> int:
+def plot_experiment(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> int:
     datasets = prepare_metric_datasets(
         s,
         time_range=TIME_RANGE,
+        load_climatologies=requires_climatologies(),
         clim_time_range=CLIM_TIME_RANGE,
         inference_period=INFERENCE_PERIOD,
         leadtimes=LEADTIMES,
@@ -284,6 +321,7 @@ def plot_experiment(s: Settings) -> int:
         build_analysis=BUILD_ANALYSIS,
         recalculate_climatology=RECALCULATE_CLIMATOLOGY,
         models=PLOT_MODELS,
+        climatology_times=climatology_times,
     )
 
     period_dim = f"{PERIOD_REFERENCE}_{datasets.clim_period.value}"
@@ -326,12 +364,42 @@ def main() -> None:
     validate_configuration()
 
     root, settings = get_selection()
-    print(f"Found {len(settings)} matching experiment(s) in {root}")
+
+    print(
+        f"Found {len(settings)} matching "
+        f"experiment(s) in {root}"
+    )
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if requires_climatologies() and "mlfc" in PLOT_MODELS
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
 
     saved = 0
 
-    for s in settings:
-        saved += plot_experiment(s)
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
+        saved += plot_experiment(
+            s,
+            climatology_times=climatology_times,
+        )
 
     print(f"Done. Saved {saved} plots.")
 
