@@ -11,9 +11,11 @@ configure_matplotlib()
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
+
 import numpy as np
 import pandas as pd
 import xarray as xr
+
 from earthml import (
     ClimPeriod,
     FieldName,
@@ -35,12 +37,23 @@ from earthml.metrics import (
     get_metrics,
     get_required_improvement_metrics,
 )
+from earthml.plots import safe_label
+
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from metrics import resolve_spatial_range
+
+from metrics import (
+    ClimatologyAlignment,
+    TimeRange,
+    get_climatology_times,
+    initialization_times_hash,
+    resolve_spatial_range,
+)
+
 from scipy import stats as scipy_stats
 from scipy.special import logsumexp
 from scipy.stats import gaussian_kde, spearmanr
+
 from spectra import collect_spectral_diagnostics, spearman_vs_wavenumber
 
 # ============================================================================
@@ -199,9 +212,16 @@ REALIZATION_MODE: RealizationMode = "all"
 # Histograms/KDEs and diagnostics still use the selected member
 MEAN_STD_BACKGROUND_ALL_MEMBERS = True
 
-CLIM_TIME_RANGE = "train"
+CLIM_TIME_RANGE: TimeRange = "train"
+# CLIM_TIME_RANGE = "train_val"
+
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
 CLIM_PERIOD: ClimPeriod = ClimPeriod.MONTH
 CLIM_ROLLING_WINDOW: int | None = None
+
 ALLOW_NORMALIZER_REFIT = False
 NEURAL_MEMBER: int | None = None
 
@@ -1298,6 +1318,27 @@ def diagnostic_plots_enabled() -> bool:
     return PLOT_DIAGNOSTIC_SCATTERS or PLOT_SPECTRAL_WAVENUMBER_CORRELATION
 
 
+def requires_evaluation_climatologies() -> bool:
+    distribution_climatology = (
+        not NORMALIZED_DISTRIBUTION
+        and DISTRIBUTION_BASELINE == "baseline_climatological"
+    )
+
+    performance_climatology = (
+        not PERFORMANCE_METRICS_NORMALIZED
+        and any(
+            performance_required(split)
+            for split in DISTRIBUTION_SPLIT_RANGE
+        )
+        and (
+            PERFORMANCE_BASELINE == "baseline_climatological"
+            or PERFORMANCE_METRIC in ANOMALY_PERFORMANCE_METRICS
+        )
+    )
+
+    return distribution_climatology or performance_climatology
+
+
 def performance_required(split: str) -> bool:
     return (
         (COLOR_BY_PERFORMANCE and split == PERFORMANCE_SPLIT)
@@ -1319,22 +1360,27 @@ def load_physical_evaluation_fields(
     split: str,
     *,
     need_performance: bool,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> tuple[Fields, xr.DataArray | None, xr.DataArray | None]:
     climatological = None
     training_climatological = None
     interpolate = resolve_interpolation(s)
+
     with timing(f"{s.var_fc}/{leadtime}/{split} physical data loading"):
         raw_physical = get_physical_fields(
             s=s, time_range=split, wanted_leadtimes=[leadtime],
             interpolate=interpolate, build_analysis=BUILD_ANALYSIS,
         )
+
         if raw_physical.corrected is None:
             raise ValueError("MLFC dataset is required")
+
         if NEURAL_MEMBER is not None:
             if "neural_member" in raw_physical.corrected.dims:
                 raw_physical.corrected = raw_physical.corrected.sel(neural_member=NEURAL_MEMBER, drop=True)
             elif s.neural_ensemble:
                 raise ValueError("Physical predictions have no neural_member dimension")
+
         if "neural_member" in raw_physical.corrected.dims:
             raise ValueError("Select NEURAL_MEMBER explicitly for physical diagnostics")
 
@@ -1350,7 +1396,12 @@ def load_physical_evaluation_fields(
         ):
             from earthml.base.fields import get_physical_climatological_baseline
 
-            def get_clim(period, time_range, rolling_window):
+            def get_clim(
+                period: ClimPeriod,
+                time_range: TimeRange,
+                rolling_window: int | None,
+                times: pd.DatetimeIndex | None = None,
+            ) -> xr.DataArray:
                 return get_physical_climatological_baseline(
                     s=s,
                     fields=raw_physical,
@@ -1360,16 +1411,37 @@ def load_physical_evaluation_fields(
                     interpolate=interpolate,
                     build_analysis=BUILD_ANALYSIS,
                     recalculate_climatology=False,
+                    climatology_times=times,
                 )
 
             if "baseline_climatological" in required_baselines:
-                climatological = get_clim(CLIM_PERIOD, CLIM_TIME_RANGE, CLIM_ROLLING_WINDOW)
-            if "baseline_zero_correction" in required_baselines and anomaly_mode:
-                training_climatological = (
-                    climatological if climatological is not None and CLIM_PERIOD == s.clim_period
-                    and CLIM_TIME_RANGE == "train" and CLIM_ROLLING_WINDOW is None
-                    else get_clim(s.clim_period, "train", None)
+                climatological = get_clim(
+                    CLIM_PERIOD,
+                    CLIM_TIME_RANGE,
+                    CLIM_ROLLING_WINDOW,
+                    times=climatology_times,
                 )
+
+            if (
+                "baseline_zero_correction" in required_baselines
+                and anomaly_mode
+            ):
+                if (
+                    climatological is not None
+                    and CLIM_PERIOD == s.clim_period
+                    and CLIM_TIME_RANGE == "train"
+                    and CLIM_ROLLING_WINDOW is None
+                    and climatology_times is None
+                ):
+                    training_climatological = climatological
+
+                else:
+                    training_climatological = get_clim(
+                        s.clim_period,
+                        "train",
+                        None,
+                    )
+
     return raw_physical, climatological, training_climatological
 
 
@@ -1383,12 +1455,14 @@ def calculate_performance(
     primary_ids: list[int],
     raw_physical: Fields | None,
     realization_order: np.ndarray | None,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> pd.DataFrame:
     performance_ids = [int(i) for i in performance_fields.input[SAMPLE_DIM].values]
     if performance_mode != "mean" and performance_ids != primary_ids:
         raise ValueError("Diagnostic and performance sample identifiers differ")
 
     performance_climatologies = None
+
     if PERFORMANCE_METRIC in ANOMALY_PERFORMANCE_METRICS:
         valid_lat_range, valid_lon_range = resolve_spatial_range(s)
 
@@ -1405,7 +1479,19 @@ def calculate_performance(
                 interpolate=resolve_interpolation(s),
                 build_analysis=BUILD_ANALYSIS,
                 include_mlfc=True,
+                climatology_times=climatology_times,
             )
+        )
+
+        if mlfc_clim is None:
+            raise ValueError(
+                "MLFC climatology is required for anomaly metrics"
+            )
+
+        performance_climatologies = (
+            fc_clim,
+            an_clim,
+            mlfc_clim,
         )
 
         if mlfc_clim is None:
@@ -1459,7 +1545,7 @@ def calculate_performance(
 
     metric_df = pd.concat(metric_frames, ignore_index=True)
     if performance_mode == "mean" and REALIZATION_MODE != "mean":
-        # Explicit override: all plotted members at one time share the same ensemble-mean score. Keep the actual score's ID.
+        # Explicit override: all plotted members at one time share the same ensemble-mean score. Keep the actual score's ID
         metric_df = pd.concat(
             [metric_df.assign(**{SAMPLE_DIM: i}) for i in primary_ids],
             ignore_index=True,
@@ -1533,16 +1619,21 @@ def get_split_stats(
     *,
     space: str,
     performance_mode: RealizationMode,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> tuple[pd.DataFrame, list[pd.DataFrame], list[pd.DataFrame]]:
     print(f"[STAGE] {s.var_fc}/{leadtime}: split={split}", flush=True)
+
     need_performance = performance_required(split)
+
     all_background = (
         REALIZATION_MODE == "member"
         and PLOT_MEAN_STD_SCATTERS
         and MEAN_STD_BACKGROUND_ALL_MEMBERS
         and not need_performance
     )
+
     data_mode: RealizationMode = "all" if all_background else REALIZATION_MODE
+
     ds = None
     subset = None
     raw_physical = None
@@ -1566,6 +1657,7 @@ def get_split_stats(
                 leadtime,
                 split,
                 need_performance=need_performance,
+                climatology_times=climatology_times,
             )
 
         if subset is not None and raw_physical is not None and need_performance and performance_mode != "mean":
@@ -1644,7 +1736,9 @@ def get_split_stats(
                 primary_ids=primary_ids,
                 raw_physical=raw_physical,
                 realization_order=realization_order,
+                climatology_times=climatology_times,
             )
+
             stats = add_metric_performance(stats, metric_df)
 
         if NORMALIZED_DISTRIBUTION and ds is not None:
@@ -1679,6 +1773,8 @@ def get_split_stats(
 def get_leadtime_stats(
     s: Settings,
     leadtime: int,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     print("=" * 80)
     print(
@@ -1702,7 +1798,9 @@ def get_leadtime_stats(
             split,
             space=space,
             performance_mode=performance_mode,
+            climatology_times=climatology_times,
         )
+
         frames.append(stats)
         diagnostic_frames.extend(diagnostics)
         spectral_frames.extend(spectra)
@@ -1720,8 +1818,6 @@ def get_leadtime_stats(
         pd.concat(diagnostic_frames, ignore_index=True) if diagnostic_frames else pd.DataFrame(),
         pd.concat(spectral_frames, ignore_index=True) if spectral_frames else pd.DataFrame(),
     )
-
-
 
 # ============================================================================
 # Main
@@ -1870,13 +1966,19 @@ def get_available_settings(settings: Sequence[Settings]) -> list[Settings]:
     return available_settings
 
 
-def get_experiment_output_dir(s: Settings) -> Path:
+def get_experiment_output_dir(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> Path:
     distribution_space = (
         f"normalized_{NORMALIZED_SOURCE}"
         if NORMALIZED_DISTRIBUTION
         else "physical"
     )
+
     performance_mode = REALIZATION_MODE if PERFORMANCE_REALIZATION_MODE == "match" else "mean"
+
     experiment_output = (
         s.plot_dir
         / "distribution"
@@ -1909,6 +2011,21 @@ def get_experiment_output_dir(s: Settings) -> Path:
     if NEURAL_MEMBER is not None:
         experiment_output = experiment_output / f"neural_member_{NEURAL_MEMBER}"
 
+    if requires_evaluation_climatologies():
+
+        clim_label = safe_label(
+            select_time_range(s, CLIM_TIME_RANGE)
+        )
+
+        clim_times_hash = initialization_times_hash(
+            climatology_times
+        )
+
+        if clim_times_hash is not None:
+            clim_label += f"_th{clim_times_hash}"
+
+        experiment_output /= f"clim_{clim_label}"
+
     return experiment_output
 
 
@@ -1916,11 +2033,14 @@ def plot_leadtime(
     s: Settings,
     leadtime: int,
     experiment_output: Path,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
 ) -> pd.DataFrame:
     with timing(f"{s.var_fc}/{leadtime} total data and statistics"):
         stats, diagnostics, spectral_df = get_leadtime_stats(
             s,
             leadtime,
+            climatology_times=climatology_times,
         )
 
     primary_stats = get_primary_stats(stats)
@@ -2004,14 +2124,45 @@ def plot_leadtime(
     return primary_stats
 
 
-def plot_experiment(s: Settings) -> None:
-    experiment_output = get_experiment_output_dir(s)
-    experiment_output.mkdir(parents=True, exist_ok=True)
-    leadtimes = select_leadtimes(s, wanted_leadtimes=LEADTIMES)
+def plot_experiment(
+    s: Settings,
+    *,
+    climatology_times: pd.DatetimeIndex | None = None,
+) -> None:
+    experiment_output = get_experiment_output_dir(
+        s,
+        climatology_times=climatology_times,
+    )
+
+    experiment_output.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    leadtimes = select_leadtimes(
+        s,
+        wanted_leadtimes=LEADTIMES,
+    )
+
     if len(leadtimes) == 0:
-        raise ValueError(f"No leadtimes selected for {s.output_name}")
-    all_stats = [plot_leadtime(s, leadtime, experiment_output) for leadtime in leadtimes]
-    pd.concat(all_stats, ignore_index=True).to_csv(
+        raise ValueError(
+            f"No leadtimes selected for {s.output_name}"
+        )
+
+    all_stats = [
+        plot_leadtime(
+            s,
+            leadtime,
+            experiment_output,
+            climatology_times=climatology_times,
+        )
+        for leadtime in leadtimes
+    ]
+
+    pd.concat(
+        all_stats,
+        ignore_index=True,
+    ).to_csv(
         experiment_output / "stats_all_leadtimes.csv",
         index=False,
     )
@@ -2019,14 +2170,44 @@ def plot_experiment(s: Settings) -> None:
 
 def main() -> None:
     validate_configuration()
+
     _, settings = get_selection()
     settings = get_available_settings(settings)
+
     if not settings:
         print("No completed experiments available")
         return
+
     print(f"Found {len(settings)} matching experiment(s)")
-    for s in settings:
-        plot_experiment(s)
+
+    # ----------------------------------------------------------
+    # Climatology timestamp selection
+    # ----------------------------------------------------------
+
+    climatology_selections = get_climatology_times(
+        settings,
+        time_range=CLIM_TIME_RANGE,
+        alignment=(
+            CLIMATOLOGY_ALIGNMENT
+            if requires_evaluation_climatologies()
+            else "strict"
+        ),
+    )
+
+    # ----------------------------------------------------------
+    # Plot experiments
+    # ----------------------------------------------------------
+
+    for s, climatology_times in zip(
+        settings,
+        climatology_selections,
+        strict=True,
+    ):
+
+        plot_experiment(
+            s,
+            climatology_times=climatology_times,
+        )
 
 # ============================================================================
 # Field statistics
