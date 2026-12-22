@@ -35,11 +35,9 @@ from earthml.metrics import (
 # ==========================================================
 
 ModelName = Literal["fc", "clim-fc", "mlfc"]
-
 ModelComparison = tuple[ModelName, ModelName]
-
 TimeRange = tuple[str, str] | TimeRangeSplit
-
+ClimatologyAlignment = Literal["strict", "experiment", "common"]
 SpatialRange = tuple[float, float] | None
 
 
@@ -65,6 +63,7 @@ class MetricDatasets:
     leadtime_unit: LeadtimeUnit
     leadtimes: list[int | float]
 
+    climatology_times: pd.DatetimeIndex | None = None
 
 # ==========================================================
 # Selection helpers
@@ -173,6 +172,26 @@ def resolve_inference_selection(
 # ==========================================================
 # Initialization timestamp selection
 # ==========================================================
+
+def initialization_times_hash(
+    times: pd.Index | None,
+) -> str | None:
+    """Return a stable fingerprint of initialization timestamps"""
+
+    if times is None:
+        return None
+
+    times = (
+        pd.DatetimeIndex(times)
+        .as_unit("ns")
+        .unique()
+        .sort_values()
+    )
+
+    return hashlib.sha256(
+        times.asi8.astype("<i8").tobytes()
+    ).hexdigest()[:16]
+
 
 def filter_initialization_times(
     times: pd.DatetimeIndex,
@@ -474,6 +493,94 @@ def get_common_initialization_times(
     )
 
     return available_settings, common_times
+
+
+def get_climatology_times(
+    settings: Sequence[Settings],
+    *,
+    time_range: TimeRange = "train",
+    alignment: ClimatologyAlignment = "strict",
+) -> list[pd.DatetimeIndex | None]:
+    """
+    Select climatology initialization timestamps for each experiment.
+
+    Strict:
+        Use the full requested climatology period.
+
+    Experiment:
+        Use the corrected forecast timestamps available
+        for each individual experiment.
+
+    Common:
+        Use the intersection of corrected forecast timestamps
+        across all selected experiments.
+
+    Return timestamp selections in the same order as settings.
+    """
+
+    if alignment not in {"strict", "experiment", "common"}:
+        raise ValueError(
+            f"Invalid climatology alignment: {alignment!r}"
+        )
+
+    if not settings:
+        return []
+
+    # ----------------------------------------------------------
+    # Strict climatology coverage
+    # ----------------------------------------------------------
+
+    if alignment == "strict":
+        return [None for _ in settings]
+
+    # ----------------------------------------------------------
+    # Experiment-specific climatology coverage
+    # ----------------------------------------------------------
+
+    if alignment == "experiment":
+
+        selections = []
+
+        for s in settings:
+
+            times = get_initialization_times(
+                s,
+                time_range=time_range,
+                skip_incomplete=False,
+            )
+
+            if times is None or times.empty:
+                raise ValueError(
+                    f"No climatology timestamps available "
+                    f"for {s.output_name}."
+                )
+
+            print(
+                f"Climatology timestamps for "
+                f"{s.output_name}: {len(times)}"
+            )
+
+            selections.append(times)
+
+        return selections
+
+    # ----------------------------------------------------------
+    # Common climatology coverage
+    # ----------------------------------------------------------
+
+    _, common_times = get_common_initialization_times(
+        settings,
+        time_range=time_range,
+        skip_incomplete=False,
+        label="climatology",
+    )
+
+    if common_times is None:
+        raise ValueError(
+            "No common climatology timestamps available."
+        )
+
+    return [common_times for _ in settings]
 
 # ==========================================================
 # Dataset preparation helpers
@@ -945,6 +1052,9 @@ def prepare_metric_datasets(
         clim_period=clim_period,
         leadtime_unit=leadtime_unit,
         leadtimes=selected_leadtimes,
+        climatology_times=(
+            climatology_times if load_climatologies else None
+        ),
     )
 
 
