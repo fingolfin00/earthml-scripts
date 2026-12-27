@@ -100,11 +100,6 @@ VARIABLES = [
 # Ablation
 # ---------------------------------
 
-# EXPERIMENT_NAME = "seasonal_atmo_ablation_samples"
-# EXPERIMENT_NAME = "seasonal_atmo_architecture"
-# EXPERIMENT_NAME = "seasonal_atmo_encoding"
-# EXPERIMENT_NAME = "seasonal_atmo_target"
-
 ABLATION_MODE: Literal[
     "ofat", # one factor at a time
     "grid", # all combinations
@@ -418,8 +413,9 @@ SETTINGS = Settings(
     #     delta=2.0,
     # ),
 
-    # loss_name="VarNormMaskMSELoss",
+    # loss_name="GeoMaskedHuberLoss",
     # loss_kwargs=dict(
+    #     delta=1.0,
     #     eps=1e-8,
     # ),
 
@@ -429,7 +425,6 @@ SETTINGS = Settings(
     #     scale_weights=(0.1, 0.4, 0.5),
     #     lambda_multiscale=0.5,
     #     lambda_batch_mean=1.0,
-    #     lambda_identity=0.5,
     #     pool_stride=3,
     #     eps=1e-8,
     # ),
