@@ -127,9 +127,9 @@ CLIM_ROLLING_WINDOW: int | None = None
 # Leadtime selection
 # ----------------------------------------------------------
 
-LEADTIMES: list[int] | None = [36]
+# LEADTIMES: list[int] | None = [36]
 # LEADTIMES: list[int] | None = [6]
-# LEADTIMES: list[int] | None = None # all experiment leadtimes
+LEADTIMES: list[int] | None = None # all experiment leadtimes
 
 # ----------------------------------------------------------
 # Time selection
