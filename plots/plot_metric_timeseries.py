@@ -17,7 +17,6 @@ from earthml.metrics import (
     STD_REFERENCE_METRICS,
     ImprovementUnit,
     LeadtimeAgg,
-    get_initialization_times,
     is_deterministic,
     metric_improved_indicator,
 )
@@ -31,6 +30,7 @@ from metrics import (
     TimeRange,
     calculate_metric_comparisons,
     calculate_model_metrics,
+    get_initialization_times,
     get_climatology_times,
     get_required_models,
     prepare_metric_datasets,
@@ -186,13 +186,21 @@ ANNOTATE_TIMES: tuple[str, ...] = (
 # Climatology
 # ==========================================================
 
-CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
-CLIM_ROLLING_WINDOW: int | None = None
-# CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
-# CLIM_ROLLING_WINDOW = 31
-# CLIM_PERIOD = ClimPeriod.DAYOFYEAR
+CLIM_TIME_RANGE: TimeRange = "train"
+# CLIM_TIME_RANGE = "train_val"
 
-PERIOD_REFERENCE: Literal["init", "valid"] = "init"
+CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
+# CLIMATOLOGY_ALIGNMENT = "experiment"
+# CLIMATOLOGY_ALIGNMENT = "strict"
+
+CLIM_PERIOD: ClimPeriod | None = ClimPeriod.MONTH
+# CLIM_PERIOD = ClimPeriod.DAYOFYEAR
+# CLIM_PERIOD = ClimPeriod.DAYOFYEAR_HOUR
+
+CLIM_ROLLING_WINDOW: int | None = None
+# CLIM_ROLLING_WINDOW = 31
+
+PERIOD_REFERENCE: Literal["init", "valid"] = "valid"
 
 # ==========================================================
 # Time selection
@@ -200,13 +208,6 @@ PERIOD_REFERENCE: Literal["init", "valid"] = "init"
 
 TIME_RANGE: TimeRange = "test"
 # TIME_RANGE = ("2025-02-01", "2025-02-28")
-
-CLIM_TIME_RANGE: TimeRange = "train"
-# CLIM_TIME_RANGE = "train_val"
-
-CLIMATOLOGY_ALIGNMENT: ClimatologyAlignment = "common"
-# CLIMATOLOGY_ALIGNMENT = "experiment"
-# CLIMATOLOGY_ALIGNMENT = "strict"
 
 INFERENCE_PERIOD: TimeRange | None = None
 
