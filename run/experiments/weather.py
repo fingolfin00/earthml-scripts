@@ -21,12 +21,13 @@ from earthml.logging import (
 # Experiment settings
 # =================================
 
-# EXPERIMENT_NAME = "weather_atmo"
+EXPERIMENT_NAME = "weather_atmo"
 # EXPERIMENT_NAME = "weather_atmo_debug"
+# EXPERIMENT_NAME = "weather_atmo_residual_normalization"
 # EXPERIMENT_NAME = "weather_atmo_ablation_samples"
 # EXPERIMENT_NAME = "weather_atmo_architecture"
-EXPERIMENT_NAME = "weather_atmo_encoding_small_net"
-# EXPERIMENT_NAME = "weather_atmo_encoding"
+# EXPERIMENT_NAME = "weather_atmo_encoding_small_net"
+# EXPERIMENT_NAME = "weather_atmo_encoding_large_net"
 # EXPERIMENT_NAME = "weather_atmo_target"
 
 TRAIN_SETTINGS = ExecutionSettings(
@@ -52,7 +53,7 @@ TEST_SETTINGS = InferenceSettings(
 # Train and test parallelization settings
 # Empty: sequential execution
 PARALLEL_BY: tuple[ParallelDimension, ...] = (
-    # "configuration",
+    "configuration",
     # "variable",
     # "region",
     "leadtime",
@@ -165,36 +166,36 @@ ABLATIONS = {
     #     "anomaly_residual",
     #     "anomaly_residual_realization",
     # ],
-    "climatology_encoding": [
-        True,
-    ],
-    "climatology_error_encoding": [
-        True,
-    ],
-    "temporal_evolution_encoding": [
-        (-1,),
-        (-2, -1),
-        (-4, -3, -2, -1),
-    ],
-    "extra_input_variables": [
-        ("mslp",),
-        ("u10", "v10"),
-        ("tcc",),
-        ("d2m",),
-        ("mslp", "u10", "v10", "tcc", "d2m"),
-    ],
-    "seasonal_encoding": [
-        True,
-    ],
-    "ensemble_encoding": [
-        True,
-    ],
-    "spatial_encoding": [
-        True,
-    ],
-    "orography_encoding": [
-        True,
-    ],
+    # "climatology_encoding": [
+    #     True,
+    # ],
+    # "climatology_error_encoding": [
+    #     True,
+    # ],
+    # "temporal_evolution_encoding": [
+    #     (-1,),
+    #     (-2, -1),
+    #     (-4, -3, -2, -1),
+    # ],
+    # "extra_input_variables": [
+    #     ("mslp",),
+    #     ("u10", "v10"),
+    #     ("tcc",),
+    #     ("d2m",),
+    #     ("mslp", "u10", "v10", "tcc", "d2m"),
+    # ],
+    # "seasonal_encoding": [
+    #     True,
+    # ],
+    # "ensemble_encoding": [
+    #     True,
+    # ],
+    # "spatial_encoding": [
+    #     True,
+    # ],
+    # "orography_encoding": [
+    #     True,
+    # ],
 }
 
 # ---------------------------------
@@ -202,21 +203,99 @@ ABLATIONS = {
 # ---------------------------------
 
 EXTRA_CONFIGURATIONS = {
-    "climatology_both": dict(
-        climatology_encoding=True,
-        climatology_error_encoding=True,
-    ),
+    # Encoding ablation
 
-    "all_encodings": dict(
-        climatology_encoding=True,
-        climatology_error_encoding=True,
-        temporal_evolution_encoding=(-4, -3, -2, -1),
-        extra_input_variables=("mslp", "u10", "v10", "tcc", "d2m"),
-        seasonal_encoding=True,
-        ensemble_encoding=True,
-        spatial_encoding=True,
-        orography_encoding=True,
-    ),
+    # "climatology_error": dict(
+    #     climatology_error_encoding=True,
+    # ),
+
+    # "climatology_both": dict(
+    #     climatology_encoding=True,
+    #     climatology_error_encoding=True,
+    # ),
+
+    # "temporal_evolution": dict(
+    #     temporal_evolution_encoding=(-4, -3, -2, -1),
+    # ),
+
+    # "core_encodings": dict(
+    #     climatology_encoding=True,
+    #     climatology_error_encoding=True,
+    #     temporal_evolution_encoding=(-4, -3, -2, -1),
+    # ),
+
+    # "core_encodings_variables": dict(
+    #     climatology_encoding=True,
+    #     climatology_error_encoding=True,
+    #     temporal_evolution_encoding=(-4, -3, -2, -1),
+    #     extra_input_variables=("mslp", "u10", "v10", "tcc", "d2m"),
+    # ),
+
+    # "all_encodings": dict(
+    #     climatology_encoding=True,
+    #     climatology_error_encoding=True,
+    #     temporal_evolution_encoding=(-4, -3, -2, -1),
+    #     extra_input_variables=("mslp", "u10", "v10", "tcc", "d2m"),
+    #     seasonal_encoding=True,
+    #     ensemble_encoding=True,
+    #     spatial_encoding=True,
+    #     orography_encoding=True,
+    # ),
+
+    # Normalization ablation
+
+    # "channel_centered_target": dict(
+    #     normalization_target_mean="channel",
+    # ),
+
+    # "sample_input": dict(
+    #     normalization_input_mean="sample",
+    #     normalization_input_std="sample",
+    # ),
+
+    # "sample_input_mean": dict(
+    #     normalization_input_mean="sample",
+    # ),
+
+    # "sample_input_std": dict(
+    #     normalization_input_std="sample",
+    # ),
+
+    # "sample_target_std": dict(
+    #     normalization_target_std="sample",
+    #     sample_target_std="input",
+    # ),
+
+    # "full_sample": dict(
+    #     normalization_input_mean="sample",
+    #     normalization_input_std="sample",
+    #     normalization_target_std="sample",
+    #     sample_target_std="input",
+    # ),
+
+    # "full_sample_centered_target": dict(
+    #     normalization_input_mean="sample",
+    #     normalization_input_std="sample",
+    #     normalization_target_mean="channel",
+    #     normalization_target_std="sample",
+    #     sample_target_std="input",
+    # ),
+
+    # "unscaled_target": dict(
+    #     normalization_target_std=1,
+    # ),
+
+    # "unscaled_input": dict(
+    #     normalization_input_mean=0,
+    #     normalization_input_std=1,
+    # ),
+
+    # "no_normalization": dict(
+    #     normalization_input_mean=0,
+    #     normalization_input_std=1,
+    #     normalization_target_mean=0,
+    #     normalization_target_std=1,
+    # ),
 }
 
 # =================================
@@ -226,7 +305,7 @@ EXTRA_CONFIGURATIONS = {
 LOGGING_MODE: LoggingMode = "auto"
 
 DIAGNOSTICS: DiagnosticSelection = (
-    # "normalization",
+    "normalization",
     # "month_sampler",
 )
 
@@ -325,58 +404,58 @@ SETTINGS = Settings(
     sample_target_std="input", # only for sample modes
 
     extra_input_variables=(
-        # "mslp",
-        # # "t2m",
-        # "u10",
-        # "v10",
-        # "tcc",
-        # "d2m",
+        "mslp",
+        # "t2m",
+        "u10",
+        "v10",
+        "tcc",
+        "d2m",
     ),
 
-    climatology_encoding=False,
-    climatology_error_encoding=False,
+    climatology_encoding=True,
+    climatology_error_encoding=True,
     temporal_evolution_encoding=(
-        # -4,
-        # -3,
-        # -2,
-        # -1,
+        -4,
+        -3,
+        -2,
+        -1,
     ),
-    seasonal_encoding=False, # automatically set to False if channel_representation="init_period"
-    ensemble_encoding=False,
-    spatial_encoding=False,
-    orography_encoding=False,
+    seasonal_encoding=True, # automatically set to False if channel_representation="init_period"
+    ensemble_encoding=True,
+    spatial_encoding=True,
+    orography_encoding=True,
 
     input_realization_avg=False, # pass esemble mean for input
 
     # NN
     net_name="SmaAt_UNet",
-    # smaatunet_kwargs=dict(
-    #     reduction_ratio=16,
-    #     depth=5,
-    #     kernels_per_layer=2,
-    #     conv_kernel_size=7,
-    #     cbam_kernel_size=7,
-    #     base_channels=64,
-    #     bilinear=True,
-    #     use_cbam=True,
-    #     use_unet_skip_connections=True,
-    #     # longitude_padding="circular", # global (seasonal)
-    #     # longitude_padding="zero", # creates artifacts near the border
-    #     # longitude_padding="replicate", # regional (weather)
-    # ),
+    smaatunet_kwargs=dict(
+        reduction_ratio=16,
+        depth=5,
+        kernels_per_layer=2,
+        conv_kernel_size=7,
+        cbam_kernel_size=7,
+        base_channels=64,
+        bilinear=True,
+        use_cbam=True,
+        use_unet_skip_connections=True,
+        # longitude_padding="circular", # global (seasonal)
+        # longitude_padding="zero", # creates artifacts near the border
+        # longitude_padding="replicate", # regional (weather)
+    ),
 
     # Small UNet for quick tests
-    smaatunet_kwargs=dict(
-        reduction_ratio=8,
-        depth=2,
-        kernels_per_layer=1,
-        conv_kernel_size=3,
-        cbam_kernel_size=7,
-        base_channels=16,
-        bilinear=True,
-        use_cbam=False,
-        use_unet_skip_connections=True,
-    ),
+    # smaatunet_kwargs=dict(
+    #     reduction_ratio=8,
+    #     depth=2,
+    #     kernels_per_layer=1,
+    #     conv_kernel_size=3,
+    #     cbam_kernel_size=7,
+    #     base_channels=16,
+    #     bilinear=True,
+    #     use_cbam=False,
+    #     use_unet_skip_connections=True,
+    # ),
 
     # net_name="ConvNeXtTransformerUNet",
     # convnext_kwargs=dict(
