@@ -392,6 +392,9 @@ SETTINGS = Settings(
     split_strategy="explicit",
     shuffle_train_batch=True,
 
+    validation_monitor="loss",
+    validation_monitor_space="normalized",
+
     normalization="full",
 
     normalization_input_mean="channel",
