@@ -528,11 +528,11 @@ SETTINGS = Settings(
 
     # loss_name="GeoMaskedMSEMultiScaleLoss", # latitudes are injected automatically
     # loss_kwargs=dict(
-    #     scales_degrees=(30.0, 60.0, 120.0), # scales_degrees are converted automatically to pool_kernel_sizes
-    #     scale_weights=(0.1, 0.4, 0.5),
+    #     scales_degrees=(2.0, 5.0, 10.0), # scales_degrees are converted automatically to pool_kernel_sizes
+    #     scale_weights=(0.2, 0.3, 0.5),
     #     lambda_multiscale=0.5,
     #     lambda_batch_mean=1.0,
-    #     pool_stride=3,
+    #     pool_stride=None,
     #     eps=1e-8,
     # ),
 
