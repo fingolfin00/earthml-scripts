@@ -429,11 +429,13 @@ SETTINGS = Settings(
     #     eps=1e-8,
     # ),
 
-    # loss_name="SpatialCVaRMSELoss", # latitudes are injected automatically
+    # loss_name="SpatialCVaRMSELoss",
     # loss_kwargs=dict(
-    #     spatial_patch_size_degrees=10.0, # spatial_patch_size_degrees is converted automatically to patch_size
+    #     spatial_patch_size_degrees=10.0,
     #     cvar_fraction=0.2,
     #     lambda_cvar=0.2,
+    #     patch_reduction="sample",
+    #     min_valid_fraction=0.25,
     #     eps=1e-8,
     # ),
 
