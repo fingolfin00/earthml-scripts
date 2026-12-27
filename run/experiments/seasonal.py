@@ -21,7 +21,9 @@ from earthml.logging import (
 # Experiment settings
 # =================================
 
-EXPERIMENT_NAME = "experiments"
+# EXPERIMENT_NAME = "experiments"
+# EXPERIMENT_NAME = "experiments_target_large_net_channel_norm"
+EXPERIMENT_NAME = "experiments_encoding_small_net"
 
 TRAIN_SETTINGS = ExecutionSettings(
     force_retrain=False,
@@ -153,10 +155,10 @@ ABLATIONS = {
     #     44,
     # ],
     # "target_mode": [
-    #     "analysis",
+    #     # "analysis",
+    #     # "anomaly",
     #     "residual",
     #     "residual_realization",
-    #     "anomaly",
     #     "anomaly_residual",
     #     "anomaly_residual_realization",
     # ],
@@ -169,14 +171,8 @@ ABLATIONS = {
     # "temporal_evolution_encoding": [
     #     (-1,),
     #     (-2, -1),
-    # ],
-    # "extra_input_variables": [
-    #     ("mslp",),
-    #     ("u10", "v10"),
-    #     ("tprate",),
-    #     ("d2m",),
-    #     ("sst",),
-    #     ("mslp", "u10", "v10", "tprate", "d2m", "sst"),
+    #     (-3, -2, -1),
+    #     (-4, -3, -2, -1),
     # ],
     # "seasonal_encoding": [
     #     True,
@@ -190,6 +186,10 @@ ABLATIONS = {
     # "orography_encoding": [
     #     True,
     # ],
+    # "extra_input_variables": [
+    #     ("sst",),
+    #     ("mslp", "u10", "v10", "tprate", "d2m", "sst"),
+    # ],
 }
 
 # ---------------------------------
@@ -197,20 +197,43 @@ ABLATIONS = {
 # ---------------------------------
 
 EXTRA_CONFIGURATIONS = {
-    # "climatology_both": dict(
-    #     climatology_encoding=True,
-    #     climatology_error_encoding=True,
-    # ),
-    # "all_encodings": dict(
-    #     climatology_encoding=True,
-    #     climatology_error_encoding=True,
-    #     temporal_evolution_encoding=(-2, -1),
-    #     extra_input_variables=("mslp", "u10", "v10", "tprate", "d2m", "sst"),
-    #     seasonal_encoding=True,
-    #     ensemble_encoding=True,
-    #     spatial_encoding=True,
-    #     orography_encoding=True,
-    # ),
+#     "climatology_both": dict(
+#         climatology_encoding=True,
+#         climatology_error_encoding=True,
+#     ),
+#
+#     "core_encodings": dict(
+#         climatology_encoding=True,
+#         climatology_error_encoding=True,
+#         temporal_evolution_encoding=(-2, -1),
+#         seasonal_encoding=True,
+#     ),
+#
+#     "core_encodings_long_temp": dict(
+#         climatology_encoding=True,
+#         climatology_error_encoding=True,
+#         temporal_evolution_encoding=(-4, -3, -2, -1),
+#         seasonal_encoding=True,
+#     ),
+#
+#     "core_encodings_variables": dict(
+#         climatology_encoding=True,
+#         climatology_error_encoding=True,
+#         temporal_evolution_encoding=(-2, -1),
+#         extra_input_variables=("mslp", "u10", "v10", "tprate", "d2m", "sst"),
+#         seasonal_encoding=True,
+#     ),
+#
+#     "all_encodings": dict(
+#         climatology_encoding=True,
+#         climatology_error_encoding=True,
+#         temporal_evolution_encoding=(-2, -1),
+#         extra_input_variables=("mslp", "u10", "v10", "tprate", "d2m", "sst"),
+#         seasonal_encoding=True,
+#         ensemble_encoding=True,
+#         spatial_encoding=True,
+#         orography_encoding=True,
+#     ),
 }
 
 # =================================
@@ -272,7 +295,7 @@ SETTINGS = Settings(
 
     clim_period=ClimPeriod.MONTH,
 
-    target_mode="analysis",
+    target_mode="anomaly_residual",
 
     # seed=(41, 42),
     # neural_repeats=2,
@@ -291,11 +314,11 @@ SETTINGS = Settings(
 
     normalization="full",
 
-    normalization_input_mean="channel",
-    normalization_input_std="channel",
-    normalization_target_mean="channel",
-    # normalization_target_mean=0, # residual
-    normalization_target_std="channel",
+    normalization_input_mean="sample",
+    normalization_input_std="sample",
+    # normalization_target_mean="channel",
+    normalization_target_mean=0, # residual
+    normalization_target_std="sample",
 
     sample_target_mean="input", # only for sample modes
     sample_target_std="input", # only for sample modes
@@ -455,7 +478,7 @@ SETTINGS = Settings(
 
     init_learning_rate=1e-3,
     # weight_decay=1e-3,
-    weight_decay=1e-4,
+    weight_decay=1e-2,
     # weight_decay=0,
     batch_size=16,
     target_realization_avg=False,
