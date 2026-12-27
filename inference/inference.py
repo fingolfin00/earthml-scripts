@@ -32,6 +32,7 @@ from earthml import (
     MonthlyNormalize,
     XarrayDataset,
     make_train_test_datasets_for_leadtime,
+    resolve_target_sample_kwargs,
     select_clim_for_time,
     build_net,
 )
@@ -356,29 +357,14 @@ def target_sample_statistics(
 ) -> dict[str, torch.Tensor]:
     """Sample-level normalization kwargs, consistent with test_predictions"""
 
-    kwargs = {}
-    if not normalize_target.uses_sample_stats:
-        return kwargs
-
-    x = dataset.x[index:index + 1].detach().float().cpu()
-    mask = dataset.x_mask[index:index + 1].detach().cpu()
-
-    mean, std = normalize_input.resolve_sample_mean_or_std(x, mask=mask)
-
-    included = normalize_input.included_channels
-    if included is None:
-        raise ValueError("Input normalizer has no included_channels")
-
-    positions = {channel: pos for pos, channel in enumerate(included)}
-    selected = [positions[i] for i in dataset.target_to_input_channel_indices()]
-
-    if normalize_target.mean_spec == "sample":
-        kwargs["mean"] = mean[:, selected][0]
-
-    if normalize_target.std_spec == "sample":
-        kwargs["std"] = std[:, selected][0]
-
-    return kwargs
+    return resolve_target_sample_kwargs(
+        dataset=dataset,
+        normalize_input=normalize_input,
+        normalize_target=normalize_target,
+        idx=index,
+        sample_target_mean="input",
+        sample_target_std="input",
+    )
 
 
 def sample_climatology(
@@ -457,12 +443,15 @@ def physical_fields_for_sample(
     The target-space baseline is also returned for the existing feature plots.
     """
 
-    raw_target = dataset.y[sample_index].detach().float().cpu()
-    raw_forecast = dataset.x[sample_index].detach().float().cpu()
+    raw_target, _ = dataset.get_raw_target(sample_index)
 
-    indices = list(dataset.target_to_input_channel_indices())
+    indices = dataset.target_to_input_channel_indices()
 
-    fc = raw_forecast[indices]
+    fc, _ = dataset.get_raw_input(
+        sample_index,
+        channels=indices,
+    )
+
     if fc.shape != raw_target.shape:
         raise ValueError(f"Forecast {fc.shape} and target {raw_target.shape} mismatch")
 
@@ -612,9 +601,11 @@ def select_feature_map_times(
                     an_clim,
                 )
 
-                mask = dataset.y_mask[index].detach().cpu().bool()
+                _, mask = dataset.get_raw_target(index)
+
                 before = spatial_metric(baseline, analysis, mask, latitudes, metric)
                 after = spatial_metric(corrected, analysis, mask, latitudes, metric)
+
                 improvement = after - before if metric == "scc" else before - after
 
                 rows.append({
@@ -714,7 +705,7 @@ def extract_feature_maps(
                 x, y, _, _ = dataset[sample_index]
 
                 # Add target mask
-                target_mask = dataset.y_mask[sample_index].detach().cpu().bool()
+                _, target_mask = dataset.get_raw_target(sample_index)
 
                 _, _, _, baseline_target_norm = physical_fields_for_sample(
                     dataset=dataset,
