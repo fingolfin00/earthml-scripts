@@ -23,8 +23,8 @@ from machines.profile import ExperimentPaths, MachineProfile
 # Selection
 # ==========================================================
 
-EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "weather"
-MACHINE_NAME: Literal["juno", "macstudio"] = "juno"
+EXPERIMENT_TYPE: Literal["weather", "seasonal"] = "seasonal"
+MACHINE_NAME: Literal["juno", "macstudio"] = "macstudio"
 
 # ==========================================================
 # Configuration loading
