@@ -439,25 +439,14 @@ SETTINGS = Settings(
     #     eps=1e-8,
     # ),
 
-    # loss_name="SpatialDegradationMSELoss", # latitudes are injected automatically
+    # loss_name="SpatialDegradationMSELoss",
     # loss_kwargs=dict(
-    #     # Geographic size of each spatial patch used to compare
-    #     # corrected-model MSE against the zero-residual baseline MSE.
-    #     # Automatically converted to a grid-cell patch_size.
     #     spatial_patch_size_degrees=10.0,
-    #     # Strength of the spatial degradation penalty relative to the
-    #     # global GeoMaskedMSE term. Larger values more strongly discourage
-    #     # local regions from becoming worse than the baseline forecast.
     #     lambda_degradation=0.2,
-    #     # Fraction of spatial patches used for the degradation penalty.
-    #     # 0.2 means the loss focuses on the worst 20% of patches according
-    #     # to relative degradation.
     #     degradation_fraction=0.2,
-    #     # Stabilizes relative degradation where baseline patch MSE is very
-    #     # small. The denominator is floored at 2% of the mean baseline
-    #     # patch MSE, avoiding excessively large relative penalties.
     #     relative_floor_fraction=0.02,
-    #     # Numerical stability constant used in divisions and clamping.
+    #     patch_reduction="sample",
+    #     min_valid_fraction=0.25,
     #     eps=1e-8,
     # ),
 
