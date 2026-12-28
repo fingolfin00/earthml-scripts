@@ -605,6 +605,7 @@ COMPARISON_LABEL_FIELDS = {
     "temporal_evolution_encoding": "temp",
     "extra_input_variables": "in-var",
     "seasonal_encoding": "seasonal",
+    "ensemble_encoding": "ensemble",
     "spatial_encoding": "spatial",
     "orography_encoding": "oro",
     "normalization_input_mean": "input mean",
@@ -613,7 +614,7 @@ COMPARISON_LABEL_FIELDS = {
     "normalization_target_std": "target std",
     "sample_target_mean": "sample target mean renorm source",
     "sample_target_std": "sample target std renorm source",
-    # "smaatunet_kwargs": "SmaAtUNet"
+    "smaatunet_kwargs": "SmaAtUNet",
     "train_subsamples": "ts",
 }
 
@@ -843,7 +844,7 @@ def get_comparison_style(settings: Sequence[Settings]) -> ComparisonStyle:
 
             n = COMPARISON_LABEL_FIELDS_PER_LINE
             if n < 1:
-                raise ValueError("COMPARISON_LABEL_FIELDS_PER_LINE must be positive.")
+                raise ValueError("COMPARISON_LABEL_FIELDS_PER_LINE must be positive")
             descriptions.append(
                 "\n".join(
                     ", ".join(parts[i:i + n])
@@ -854,9 +855,19 @@ def get_comparison_style(settings: Sequence[Settings]) -> ComparisonStyle:
         descriptions = list(COMPARISON_LABELS)
 
     if len(settings) != len(descriptions):
-        raise ValueError("Number of experiments and labels differ.")
+        raise ValueError("Number of experiments and labels differ")
+
     if len(set(descriptions)) != len(descriptions):
-        raise ValueError("Comparison labels are not unique.")
+        duplicates = {
+            description
+            for description in descriptions
+            if descriptions.count(description) > 1
+        }
+
+        raise ValueError(
+            f"Comparison labels are not unique: {sorted(duplicates)}. "
+            "Check COMPARISON_LABEL_FIELDS or COMPARISON_LABELS"
+        )
 
     labels = (
         [str(i) for i in range(1, len(settings) + 1)]
@@ -864,7 +875,7 @@ def get_comparison_style(settings: Sequence[Settings]) -> ComparisonStyle:
         else descriptions
     )
     if set(labels) & {"fc", "clim-fc", "mlfc"}:
-        raise ValueError("Experiment labels cannot be reserved model names.")
+        raise ValueError("Experiment labels cannot be reserved model names")
 
     descriptions_by_index = (
         dict(zip(labels, descriptions, strict=True))
