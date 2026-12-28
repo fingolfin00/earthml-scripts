@@ -129,11 +129,19 @@ COMPARISON_LABEL_FIELDS = {
 # Figure settings
 # ==========================================================
 
+PLOT_LEGEND = True
+PLOT_LEGEND_SEPARATE = True
+
 DPI = 300
-FIGSIZE = (8, 4.5)
+FIGSIZE = (12, 8)
+
 LINEWIDTH = 1.5
+LEGEND_SIZE = 10
+LEGEND_NCOL = 2
+
 TRAIN_COLOR = "tab:blue"
 VALIDATION_COLOR = "tab:orange"
+
 GRID_ALPHA = 0.2
 
 # ==========================================================
@@ -400,12 +408,100 @@ def save_figure(fig, path: Path) -> None:
     plt.close(fig)
 
 
-def format_axis(ax: Axes, metric: str) -> None:
-    label = METRIC_LABELS.get(metric, metric.replace("_", " "))
+def add_legend(
+    axes: Sequence[Axes],
+    path: Path,
+    *,
+    legend_ax: Axes,
+) -> None:
+    """Add a combined legend or save it as a separate figure"""
+
+    if not PLOT_LEGEND:
+        return
+
+    # Collect unique entries across all axes.
+    entries = {}
+
+    for ax in axes:
+        handles, labels = ax.get_legend_handles_labels()
+
+        for handle, label in zip(
+            handles,
+            labels,
+            strict=True,
+        ):
+            entries.setdefault(label, handle)
+
+    if not entries:
+        return
+
+    handles = list(entries.values())
+    labels = list(entries.keys())
+
+    # ----------------------------------------------------------
+    # Separate legend figure
+    # ----------------------------------------------------------
+
+    if PLOT_LEGEND_SEPARATE:
+        legend_path = path.with_name(
+            f"{path.stem}_legend.png"
+        )
+
+        n_rows = (
+            len(handles) + LEGEND_NCOL - 1
+        ) // LEGEND_NCOL
+
+        legend_fig = plt.figure(
+            figsize=(
+                FIGSIZE[0],
+                max(1.2, 0.38 * n_rows),
+            )
+        )
+
+        legend_fig.legend(
+            handles,
+            labels,
+            loc="center",
+            frameon=False,
+            fontsize=LEGEND_SIZE,
+            ncol=LEGEND_NCOL,
+        )
+
+        save_figure(
+            legend_fig,
+            legend_path,
+        )
+
+    # ----------------------------------------------------------
+    # Embedded legend
+    # ----------------------------------------------------------
+
+    else:
+        legend_ax.legend(
+            handles,
+            labels,
+            fontsize=LEGEND_SIZE,
+            ncol=LEGEND_NCOL,
+        )
+
+
+def format_axis(
+    ax: Axes,
+    metric: str,
+) -> None:
+    label = METRIC_LABELS.get(
+        metric,
+        metric.replace("_", " "),
+    )
 
     if relative_curve(metric):
         label += " — change [%]"
-        ax.axhline(0, color="0.5", linewidth=0.7, alpha=0.5)
+        ax.axhline(
+            0,
+            color="0.5",
+            linewidth=0.7,
+            alpha=0.5,
+        )
 
     ax.set_ylabel(label)
     ax.set_xlabel(x_label(metric))
@@ -413,9 +509,6 @@ def format_axis(ax: Axes, metric: str) -> None:
 
     if metric == "lr" and LOG_LEARNING_RATE:
         ax.set_yscale("log")
-
-    if ax.get_legend_handles_labels()[0]:
-        ax.legend(fontsize="small")
 
 
 def plot_best_monitor(ax: Axes, history: TrainingHistory, metric: str, color) -> None:
@@ -455,7 +548,23 @@ def plot_curves(
     title: str,
     colors: dict[str, object] | None = None,
 ) -> None:
-    if path.exists() and not REGENERATE_PLOTS:
+    legend_path = path.with_name(
+        f"{path.stem}_legend.png"
+    )
+
+    legend_required = (
+        PLOT_LEGEND
+        and PLOT_LEGEND_SEPARATE
+    )
+
+    if (
+        not REGENERATE_PLOTS
+        and path.exists()
+        and (
+            not legend_required
+            or legend_path.exists()
+        )
+    ):
         return
 
     entries = [
@@ -604,33 +713,26 @@ def plot_curves(
             )
             secondary_ax.spines["right"].set_color(VALIDATION_COLOR)
 
-        # Remove individual legends and build a shared one.
-        for ax in (primary_ax, secondary_ax):
-            legend = ax.get_legend()
-
-            if legend is not None:
-                legend.remove()
-
-        primary_handles, primary_labels = (
-            primary_ax.get_legend_handles_labels()
-        )
-
-        secondary_handles, secondary_labels = (
-            secondary_ax.get_legend_handles_labels()
-        )
-
-        secondary_ax.legend(
-            primary_handles + secondary_handles,
-            primary_labels + secondary_labels,
-            fontsize="small",
-        )
-
     else:
         for i, ax in enumerate(axes[:, 0]):
             format_axis(ax, metric)
 
             if separate:
                 ax.set_title(stages[i])
+
+    # ----------------------------------------------------------
+    # Legend
+    # ----------------------------------------------------------
+
+    add_legend(
+        list(dict.fromkeys(stage_axes.values())),
+        path,
+        legend_ax=(
+            secondary_ax
+            if secondary_ax is not None
+            else primary_ax
+        ),
+    )
 
     # ----------------------------------------------------------
     # Save figure
