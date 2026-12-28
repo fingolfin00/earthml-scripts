@@ -80,7 +80,13 @@ METRIC_LABELS = {
 # ==========================================================
 
 X_AXIS: Literal["epoch", "step", "wall_time"] = "epoch"
-SEPARATE_TRAIN_VALIDATION = True
+
+TRAIN_VALIDATION_LAYOUT: Literal[
+    "combined",
+    "separate",
+    "twin",
+] = "twin"
+
 NORMALIZE_CURVES = False
 SMOOTHING_WINDOW: int | None = None
 LOG_LEARNING_RATE = True
@@ -466,7 +472,20 @@ def plot_curves(
     if not stages:
         return
 
-    separate = SEPARATE_TRAIN_VALIDATION and len(stages) > 1
+    # ----------------------------------------------------------
+    # Figure layout
+    # ----------------------------------------------------------
+
+    separate = (
+        TRAIN_VALIDATION_LAYOUT == "separate"
+        and len(stages) > 1
+    )
+
+    twin = (
+        TRAIN_VALIDATION_LAYOUT == "twin"
+        and len(stages) > 1
+    )
+
     n_axes = len(stages) if separate else 1
 
     fig, axes = plt.subplots(
@@ -477,17 +496,54 @@ def plot_curves(
         sharex=True,
     )
 
+    primary_ax = axes[0, 0]
+    secondary_ax = (
+        primary_ax.twinx()
+        if twin
+        else None
+    )
+
+    stage_axes = {}
+
+    for i, stage in enumerate(stages):
+
+        if separate:
+            stage_axes[stage] = axes[i, 0]
+
+        elif twin and stage == "Validation":
+            stage_axes[stage] = secondary_ax
+
+        else:
+            stage_axes[stage] = primary_ax
+
+    # ----------------------------------------------------------
+    # Plot curves
+    # ----------------------------------------------------------
+
     for history, curves in entries:
         for stage, data in curves.items():
-            ax = axes[stages.index(stage) if separate else 0, 0]
+
+            ax = stage_axes[stage]
+
             color = (
                 colors[history.label]
                 if colors is not None
-                else TRAIN_COLOR if stage == "Training" else VALIDATION_COLOR
+                else TRAIN_COLOR
+                if stage == "Training"
+                else VALIDATION_COLOR
             )
-            label = history.comparison_label if colors is not None else stage
 
-            if colors is not None and not separate and len(stages) > 1:
+            label = (
+                history.comparison_label
+                if colors is not None
+                else stage
+            )
+
+            if (
+                colors is not None
+                and not separate
+                and len(stages) > 1
+            ):
                 label += f" — {stage}"
 
             ax.plot(
@@ -496,20 +552,93 @@ def plot_curves(
                 color=color,
                 label=label,
                 linewidth=LINEWIDTH,
-                linestyle="--" if stage == "Validation" and not separate else "-",
+                linestyle=(
+                    "--"
+                    if stage == "Validation" and not separate
+                    else "-"
+                ),
             )
 
             if stage == "Validation":
-                plot_best_monitor(ax, history, metric, color)
+                plot_best_monitor(
+                    ax,
+                    history,
+                    metric,
+                    color,
+                )
 
-    for i, ax in enumerate(axes[:, 0]):
-        format_axis(ax, metric)
+    # ----------------------------------------------------------
+    # Axis formatting
+    # ----------------------------------------------------------
 
-        if separate:
-            ax.set_title(stages[i])
+    if twin:
+        format_axis(primary_ax, metric)
+        format_axis(secondary_ax, metric)
+
+        primary_ax.set_ylabel(
+            f"Training — {primary_ax.get_ylabel()}"
+        )
+
+        secondary_ax.set_ylabel(
+            f"Validation — {secondary_ax.get_ylabel()}"
+        )
+
+        secondary_ax.grid(False)
+        secondary_ax.set_xlabel("")
+
+        # Color the axes for individual experiments.
+        # Comparison plots retain neutral axes because
+        # colors identify experiments rather than stages.
+        if colors is None:
+            primary_ax.yaxis.label.set_color(TRAIN_COLOR)
+            primary_ax.tick_params(
+                axis="y",
+                colors=TRAIN_COLOR,
+            )
+            primary_ax.spines["left"].set_color(TRAIN_COLOR)
+
+            secondary_ax.yaxis.label.set_color(VALIDATION_COLOR)
+            secondary_ax.tick_params(
+                axis="y",
+                colors=VALIDATION_COLOR,
+            )
+            secondary_ax.spines["right"].set_color(VALIDATION_COLOR)
+
+        # Remove individual legends and build a shared one.
+        for ax in (primary_ax, secondary_ax):
+            legend = ax.get_legend()
+
+            if legend is not None:
+                legend.remove()
+
+        primary_handles, primary_labels = (
+            primary_ax.get_legend_handles_labels()
+        )
+
+        secondary_handles, secondary_labels = (
+            secondary_ax.get_legend_handles_labels()
+        )
+
+        secondary_ax.legend(
+            primary_handles + secondary_handles,
+            primary_labels + secondary_labels,
+            fontsize="small",
+        )
+
+    else:
+        for i, ax in enumerate(axes[:, 0]):
+            format_axis(ax, metric)
+
+            if separate:
+                ax.set_title(stages[i])
+
+    # ----------------------------------------------------------
+    # Save figure
+    # ----------------------------------------------------------
 
     fig.suptitle(title)
     fig.tight_layout()
+
     save_figure(fig, path)
 
 # ==========================================================
@@ -570,10 +699,24 @@ def plot_individual(histories: Sequence[TrainingHistory]) -> None:
 
 
 def figure_name(metric: str) -> str:
-    mode = "relative" if relative_curve(metric) else "absolute"
-    layout = "separate" if SEPARATE_TRAIN_VALIDATION else "combined"
-    smoothing = f"_smooth{SMOOTHING_WINDOW}" if SMOOTHING_WINDOW else ""
-    return f"{safe_label(metric)}_{X_AXIS}_{mode}_{layout}{smoothing}.png"
+    mode = (
+        "relative"
+        if relative_curve(metric)
+        else "absolute"
+    )
+
+    layout = TRAIN_VALIDATION_LAYOUT
+
+    smoothing = (
+        f"_smooth{SMOOTHING_WINDOW}"
+        if SMOOTHING_WINDOW
+        else ""
+    )
+
+    return (
+        f"{safe_label(metric)}_"
+        f"{X_AXIS}_{mode}_{layout}{smoothing}.png"
+    )
 
 
 def plot_comparisons(
