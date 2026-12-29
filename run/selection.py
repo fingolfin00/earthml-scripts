@@ -83,9 +83,21 @@ def extra_configurations(
     base: Settings,
     *,
     config: ModuleType,
-) -> Iterator[tuple[str, Settings]]:
+) -> Iterator[tuple[str, Settings, str | None]]:
+
     for name, overrides in config.EXTRA_CONFIGURATIONS.items():
-        yield name, replace(base, **overrides)
+        overrides = overrides.copy()
+
+        output_suffix = overrides.pop(
+            "output_suffix",
+            None,
+        )
+
+        yield (
+            name,
+            replace(base, **overrides),
+            output_suffix,
+        )
 
 
 def make_config(
