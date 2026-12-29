@@ -395,6 +395,63 @@ SETTINGS = Settings(
     validation_monitor="loss",
     validation_monitor_space="normalized",
 
+    # Neural metrics
+    metrics_train=(
+        "bias",
+        "mae",
+        "rmse",
+        # "crmse",
+        # "std_ratio",
+        # "tcc",
+        # "scc",
+        # "grad_rmse",
+        # "spectral_power_error",
+        # "high_freq_power_ratio",
+    ),
+
+    metrics_validation=(
+        "bias",
+        "mae",
+        "rmse",
+        "crmse",
+        "std_ratio",
+        "tcc",
+        "scc",
+        # "grad_rmse",
+        # "rmse_skill",
+        # "mae_skill",
+        # "degradation_fraction",
+        "spectral_power_error",
+        "high_freq_power_ratio",
+    ),
+
+    metrics_validation_physical=(
+        "bias",
+        "mae",
+        "rmse",
+        "crmse",
+        "grad_rmse",
+        "rmse_skill",
+        "mae_skill",
+        "degradation_fraction",
+    ),
+
+    metrics_test=(
+        "bias",
+        "mae",
+        "rmse",
+        "crmse",
+        "std_ratio",
+        "tcc",
+        "scc",
+        "grad_rmse",
+        "rmse_skill",
+        "mae_skill",
+        "degradation_fraction",
+        "spectral_power_error",
+        "high_freq_power_ratio",
+    ),
+
     normalization="full",
 
     normalization_input_mean="channel",

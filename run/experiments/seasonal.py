@@ -312,6 +312,63 @@ SETTINGS = Settings(
     validation_monitor="loss",
     validation_monitor_space="normalized",
 
+    # Neural metrics
+    metrics_train=(
+        "bias",
+        "mae",
+        "rmse",
+        # "crmse",
+        # "std_ratio",
+        # "tcc",
+        # "scc",
+        # "grad_rmse",
+        # "spectral_power_error",
+        # "high_freq_power_ratio",
+    ),
+
+    metrics_validation=(
+        "bias",
+        "mae",
+        "rmse",
+        "crmse",
+        "std_ratio",
+        "tcc",
+        "scc",
+        # "grad_rmse",
+        # "rmse_skill",
+        # "mae_skill",
+        # "degradation_fraction",
+        "spectral_power_error",
+        "high_freq_power_ratio",
+    ),
+
+    metrics_validation_physical=(
+        "bias",
+        "mae",
+        "rmse",
+        "crmse",
+        "grad_rmse",
+        "rmse_skill",
+        "mae_skill",
+        "degradation_fraction",
+    ),
+
+    metrics_test=(
+        "bias",
+        "mae",
+        "rmse",
+        "crmse",
+        "std_ratio",
+        "tcc",
+        "scc",
+        "grad_rmse",
+        "rmse_skill",
+        "mae_skill",
+        "degradation_fraction",
+        "spectral_power_error",
+        "high_freq_power_ratio",
+    ),
+
     normalization="full",
 
     normalization_input_mean="sample",
@@ -363,11 +420,11 @@ SETTINGS = Settings(
     #     # longitude_padding = "replicate", # regional (weather)
     # ),
 
-    # Small UNet for quick tests
+    # Small UNet (optimized)
     smaatunet_kwargs=dict(
         reduction_ratio=8,
         depth=2,
-        kernels_per_layer=1,
+        kernels_per_layer=4,
         conv_kernel_size=3,
         cbam_kernel_size=7,
         base_channels=16,
@@ -490,7 +547,7 @@ SETTINGS = Settings(
     train_fraction=0.90,
     accumulate_grad_batches=2,
     max_epochs=50,
-    early_stopping_patience=20,
+    early_stopping_patience=12,
 
     trainer_precision="32-true",
     interpolate_analysis=True,
