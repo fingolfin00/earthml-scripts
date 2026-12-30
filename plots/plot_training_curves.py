@@ -154,6 +154,7 @@ class TrainingHistory:
     name: str
     suffix: str
     label: str
+    description: str
     leadtime: int | float
     region_name: str
     init_period: int | None
@@ -188,6 +189,9 @@ class TrainingHistory:
 
     @property
     def comparison_label(self) -> str:
+        if COMPARISON_LABEL_USE_INDEX:
+            return f"{self.label}{self.suffix}: {self.description}"
+
         return f"{self.label}{self.suffix}"
 
 
@@ -236,10 +240,16 @@ def get_labels(settings: Sequence[Settings]) -> tuple[list[str], list[str]]:
 def load_histories(
     settings: Sequence[Settings],
     labels: Sequence[str],
+    descriptions: Sequence[str],
 ) -> list[TrainingHistory]:
     histories = []
 
-    for s, label in zip(settings, labels, strict=True):
+    for s, label, description in zip(
+        settings,
+        labels,
+        descriptions,
+        strict=True,
+    ):
         for spec in experiment_specs(s):
             if LEADTIMES is not None and spec.leadtime not in LEADTIMES:
                 continue
@@ -263,6 +273,7 @@ def load_histories(
                     name=spec.name,
                     suffix=artifacts.suffix,
                     label=label,
+                    description=description,
                     leadtime=spec.leadtime,
                     region_name=spec.region_name,
                     init_period=spec.init_period,
@@ -875,7 +886,12 @@ def main() -> None:
         return
 
     labels, descriptions = get_labels(settings)
-    histories = load_histories(settings, labels)
+
+    histories = load_histories(
+        settings,
+        labels,
+        descriptions,
+    )
 
     if not histories:
         print("No TensorBoard scalar histories found")
